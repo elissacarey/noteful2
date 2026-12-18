@@ -24,6 +24,14 @@ _Trash/                       PDFs of notes in the trash
 - Each sync is a normal commit. The branch is never force-pushed, so older versions stay in the history.
 - To recover on a new device, connect it to the same repository. Without the app, download the repository as a ZIP and open the PDFs.
 
+## Moving from Noteful
+
+In Noteful, export your notes as an archive. In this app, open a folder (or stay at the top level), tap **Import** and choose the `.zip`, or a single `.noteful` file. Folders, page order, layers, bookmarks, outlines, recordings and typed text carry over, and ink stays editable. Importing the same archive again adds nothing twice. The first backup of a large library can take several hours, because GitHub limits how quickly files can be added: leave the app open, and it carries on where it stopped.
+
+## Scribble to delete
+
+With the pen, scribble back and forth over writing, then hold still for about half a second without lifting. The writing under the scribble disappears. Undo brings it back.
+
 ## Handwriting search
 
 Optional, and turned on per device in **Settings and backup**. A handwriting model (about 79 MB, downloaded once) reads each line on the device itself. The recognised words are saved with the note, so they sync to your private repository and other devices can search them too. It works best with English and will misread some words, so search tolerates small mistakes.

@@ -1,4 +1,6 @@
 // Small DOM helpers. User text is only ever inserted as text, never as HTML.
+/** Replace what an element shows. Accepts lists and skips empty values, like h(). */
+export const setKids = (el, ...kids) => el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false));
 export function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {

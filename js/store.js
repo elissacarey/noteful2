@@ -78,11 +78,11 @@ export function setNote(n, patch) {
 }
 export function touch(n) { n.touched = stamp(); n.by = device.id; }
 
-export async function createNote({ title = 'Untitled', folder = null, pages: list = [], tags = [] }) {
-  const t = stamp(), id = uid(), f = {};
-  const n = { id, created: t, title, folder, tags, fav: false, trashed: 0, f,
-    layers: [{ id: 'base', name: 'Layer 1' }], pages: list.map(p => p.id),
-    deadPages: {}, deadRecs: {}, recordings: [], assets: [], touched: t, by: device.id };
+export async function createNote({ title = 'Untitled', folder = null, pages: list = [], tags = [], id = uid(), stamp: t = stamp(), created = t, layers = [{ id: 'base', name: 'Layer 1' }], recordings = [], assets = [] }) {
+  const f = {};
+  const n = { id, created, title, folder, tags, fav: false, trashed: 0, f,
+    layers, pages: list.map(p => p.id),
+    deadPages: {}, deadRecs: {}, recordings, assets: [...assets], touched: t, by: device.id };
   for (const k of ['title', 'folder', 'tags', 'fav', 'trashed', 'layers', 'pages']) f[k] = t;
   list.forEach(p => { p.note = id; if (p.bg && !n.assets.includes(p.bg.asset)) n.assets.push(p.bg.asset); });
   notes.set(id, n);
@@ -138,7 +138,7 @@ export function inFolder(id, root) {
 
 // ---------- pages ----------
 function putText(store, p) {
-  const text = [p.txt, ...p.items.filter(i => i.t === 't').map(i => i.text)].filter(Boolean).join('\n');
+  const text = [p.ot, p.txt, ...p.items.filter(i => i.t === 't').map(i => i.text)].filter(Boolean).join('\n');
   const hw = p.hw?.lines?.filter(l => l.t) || [];
   if (text || hw.length) store.put({ id: p.id, note: p.note, text, hw }); else store.delete(p.id);
 }
@@ -204,7 +204,7 @@ export function applyItems(p, remove, add) {
 export function evictPages(keep) { for (const [id, p] of pages) if (p.note !== keep) pages.delete(id); }
 
 // ---------- files (images, original PDFs, audio) ----------
-const EXT = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'audio/mp4': 'm4a', 'audio/webm': 'webm' };
+const EXT = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/heic': 'heic', 'audio/mp4': 'm4a', 'audio/webm': 'webm' };
 export const TYPES = Object.fromEntries(Object.entries(EXT).map(([t, e]) => [e, t]));
 export async function addAsset(buf, type) {
   type = type.split(';')[0];

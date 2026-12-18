@@ -4,10 +4,11 @@ import * as Sync from './sync.js';
 import * as Audio from './audio.js';
 import * as Hand from './handwriting.js';
 import { matchLines } from './search.js';
+import { importNoteful, isNoteful } from './noteful.js';
 import { uid } from './merge.js';
 import { importPdf, importImage, buildPdf } from './pdf.js';
 import { openEditor, choosePaper, drawThumb } from './editor.js';
-import { h, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
+import { h, setKids, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
 
 const root = document.querySelector('#app');
 let where = { kind: 'folder', id: null }, sort = 'updated', query = '', editor = null, expanded = new Set(), drawJob = 0, paper = { tpl: 'lined', paper: 'white' };
@@ -22,8 +23,8 @@ function syncBadge() {
     if (b.isConnected) b.was = true;
     const s = Sync.state, n = Store.dirty.size, p = Sync.config() ? Sync.pendingPdfs() : 0;
     const [cls, text] = s.phase === 'off' ? ['warn', 'Not backed up'] : s.phase === 'error' ? ['bad', 'Sync problem'] : !navigator.onLine ? ['warn', n || p ? 'Offline, not backed up' : 'Offline']
-      : s.phase === 'syncing' ? ['', 'Syncing…'] : s.problems.length ? ['bad', 'Partly backed up'] : n ? ['warn', 'Waiting to sync'] : p ? ['', `Synced, ${p} PDF${p > 1 ? 's' : ''} pending`] : ['ok', 'Backed up'];
-    b.className = 'sync ' + cls; b.replaceChildren(icon('cloud', 18), h('span', {}, text)); b.title = s.error || s.problems[0] || text; b.setAttribute('aria-label', text);
+      : s.phase === 'syncing' ? ['', n > 40 ? `Backing up, ${n} left` : 'Syncing…'] : s.problems.length ? ['bad', 'Partly backed up'] : n ? ['warn', 'Waiting to sync'] : p ? ['', `Synced, ${p} PDF${p > 1 ? 's' : ''} pending`] : ['ok', 'Backed up'];
+    b.className = 'sync ' + cls; setKids(b, icon('cloud', 18), h('span', {}, text)); b.title = s.error || s.problems[0] || text; b.setAttribute('aria-label', text);
   };
   Store.events.addEventListener('sync', draw); Store.events.addEventListener('change', draw); draw();
   return b;
@@ -60,7 +61,7 @@ async function library() {
   const crumbs = []; for (let f = here; f && crumbs.length < 30; f = Store.liveFolder(f.parent)) crumbs.unshift(f);
   const search = h('input', { id: 'search', type: 'search', placeholder: 'Search notes', value: query, 'aria-label': 'Search notes', oninput: e => { query = e.target.value; clearTimeout(search.t); search.t = setTimeout(fill, 200); } });
   const oldScroll = root.querySelector('.main')?.scrollTop || 0;
-  root.replaceChildren(h('div', { class: 'library' },
+  setKids(root, h('div', { class: 'library' },
     h('aside', { class: 'sidebar' }, h('div', { class: 'brand' }, h('h1', {}, 'Noteful2'), btn('cog', 'Settings and backup', () => settings())),
       nav('all', 'note'), nav('recent', 'clock'), nav('fav', 'star'), nav('trash', 'trash'),
       h('div', { class: 'label' }, 'Folders', btn('plus', 'New folder', () => newFolder(null))), nav('folder', 'folder', null, 'My notes'), tree(null, 1),
@@ -86,7 +87,7 @@ async function library() {
     }
     if (mine !== drawJob) return;
     const subs = where.kind === 'folder' ? q ? [...Store.folders.values()].filter(f => !f.deleted && f.name.toLowerCase().includes(q)) : Store.childFolders(where.id) : [];
-    grid.replaceChildren(...subs.map(folderCard), ...list.map(n => noteCard(n, found.get(n.id))));
+    setKids(grid, ...subs.map(folderCard), ...list.map(n => noteCard(n, found.get(n.id))));
     if (!subs.length && !list.length) grid.append(h('div', { class: 'empty' }, h('b', {}, q ? 'No matches' : where.kind === 'trash' ? 'Trash is empty' : 'Nothing here yet'), h('p', {}, q ? Hand.state.on ? 'Newly written pages become searchable a little after you stop writing.' : 'Handwriting is not included yet. Turn on handwriting search in Settings and backup.' : where.kind === 'trash' ? '' : 'Create a note or import a PDF to start.')));
   }
 }
@@ -125,10 +126,17 @@ async function newNote() {
 }
 async function newFolder(parent) { const name = await ask('New folder', '', 'Create'); if (!name) return; if (parent) expanded.add(parent); await Store.saveFolder({ id: uid(), name, parent, color: '#5b8def', deleted: false }); }
 async function importFiles() {
-  const files = await pickFile('application/pdf,.pdf,image/*', true); if (!files.length) return; const note = h('div', { class: 'toast' }); document.querySelector('#toasts').append(note);
+  const files = await pickFile('application/pdf,.pdf,image/*,.noteful,.zip,application/zip', true); if (!files.length) return; const note = h('div', { class: 'toast' }); document.querySelector('#toasts').append(note);
   for (const f of files) {
     try {
-      note.textContent = `Importing ${f.name}…`; if (f.size > 50e6) toast(`${f.name} is over 50 MB. GitHub may struggle to back it up`);
+      note.textContent = `Importing ${f.name}…`;
+      if (isNoteful(f)) {
+        const r = await importNoteful(f, target(), (i, n, name) => { note.textContent = `Importing ${i} of ${n}: ${name}`; });
+        await dialog('Import finished', () => [h('p', {}, `${r.added} note${r.added === 1 ? '' : 's'} added.${r.skipped ? ` ${r.skipped} already here.` : ''}`),
+          r.problems.length ? [h('p', {}, 'These did not come across completely:'), h('ul', { class: 'status' }, r.problems.map(p => h('li', {}, p)))] : '']);
+        continue;
+      }
+      if (f.size > 50e6) toast(`${f.name} is over 50 MB. GitHub may struggle to back it up`);
       const title = f.name.replace(/\.[^.]+$/, '');
       if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) await Store.createNote({ title, folder: target(), pages: await importPdf(f, (i, n) => { note.textContent = `Importing ${f.name}: page ${i} of ${n}`; }) });
       else { const im = await importImage(f), s = Math.min(560 / im.w, 740 / im.h), p = Store.newPage({ tpl: 'blank', items: [{ id: uid(), t: 'i', asset: im.asset, x: 26, y: 26, w: im.w * s, h: im.h * s, l: 'base', z: Date.now(), u: Date.now() }] }); const n = await Store.createNote({ title, folder: target(), pages: [p] }); n.assets.push(im.asset); await Store.saveNote(n); }
@@ -182,14 +190,14 @@ function settings() {
       const name = h('input', { value: Store.device.name, 'aria-label': 'Device name', onchange: () => { Store.device.name = name.value.trim() || 'Device'; Store.setKv('device', Store.device); } });
       if (c) {
         const url = `https://github.com/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}`;
-        box.replaceChildren(h('h3', {}, 'GitHub backup'), h('p', {}, 'Connected to ', link(url, `${c.owner}/${c.repo}`)),
+        setKids(box, h('h3', {}, 'GitHub backup'), h('p', {}, 'Connected to ', link(url, `${c.owner}/${c.repo}`)),
           h('ul', { class: 'status' }, h('li', {}, s.last ? `Last sync: ${new Date(s.last).toLocaleString()}` : 'Not synced yet'), h('li', {}, Store.dirty.size ? `${Store.dirty.size} change${Store.dirty.size === 1 ? '' : 's'} only on this device` : 'All editable notes are on GitHub'), h('li', {}, Sync.pendingPdfs() ? `${Sync.pendingPdfs()} PDF${Sync.pendingPdfs() === 1 ? '' : 's'} waiting to update` : 'All PDFs are up to date'), s.error ? h('li', { class: 'bad' }, s.error) : '', s.problems.map(p => h('li', { class: 'bad' }, p))),
           h('div', { class: 'row' }, h('button', { class: 'primary', disabled: s.phase === 'syncing', onclick: () => Sync.syncNow() }, s.phase === 'syncing' ? 'Syncing…' : 'Sync everything now'), h('button', { onclick: async () => { if (await confirmBox('Disconnect GitHub?', 'Notes stay on this device and on GitHub, but stop syncing. The token is removed from this device.', 'Disconnect', true)) { await Sync.disconnect(); draw(); } } }, 'Disconnect')),
           h('h3', {}, 'Recovery'), h('p', {}, 'Your PDFs and every older version are in ', link(`${url}/commits`, 'the repository history'), '. You can download them all with Code, then Download ZIP.'),
           h('button', { onclick: async () => { await Sync.redownload(); if (!s.error) toast('Library rebuilt from GitHub'); } }, 'Rebuild library from GitHub'), h('p', { class: 'hint' }, 'Downloads everything again and merges it with what is here. Nothing on this device is removed.'));
       } else {
         const owner = h('input', { placeholder: 'GitHub username', autocapitalize: 'off', autocomplete: 'off', required: true, 'aria-label': 'GitHub username' }), repo = h('input', { value: 'noteful-data', autocapitalize: 'off', required: true, 'aria-label': 'Repository name' }), token = h('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', required: true, 'aria-label': 'Access token' }), err = h('p', { class: 'bad' }), go = h('button', { class: 'primary' }, 'Connect and sync');
-        box.replaceChildren(h('h3', {}, 'Back up to GitHub'), h('p', {}, 'Until you connect, notes exist only on this device.'), h('ol', {}, h('li', {}, link('https://github.com/new?name=noteful-data&visibility=private', 'Create a private repository'), ' named noteful-data.'), h('li', {}, link('https://github.com/settings/personal-access-tokens/new', 'Create a fine-grained token'), '. Choose Only select repositories, pick noteful-data, and set Contents to Read and write.'), h('li', {}, 'Paste the token here. It is stored only on this device.')),
+        setKids(box, h('h3', {}, 'Back up to GitHub'), h('p', {}, 'Until you connect, notes exist only on this device.'), h('ol', {}, h('li', {}, link('https://github.com/new?name=noteful-data&visibility=private', 'Create a private repository'), ' named noteful-data.'), h('li', {}, link('https://github.com/settings/personal-access-tokens/new', 'Create a fine-grained token'), '. Choose Only select repositories, pick noteful-data, and set Contents to Read and write.'), h('li', {}, 'Paste the token here. It is stored only on this device.')),
           h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; go.disabled = true; go.textContent = 'Connecting…'; try { await Sync.connect(owner.value, repo.value, token.value); draw(); library(); } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = 'Connect and sync'; } } }, h('label', {}, 'GitHub username', owner), h('label', {}, 'Repository', repo), h('label', {}, 'Token', token), err, h('div', { class: 'row end' }, go)));
       }
       box.append(h('h3', {}, 'Handwriting search'), handwritingBox(), h('h3', {}, 'This device'), h('label', {}, 'Name shown in the sync history', name), h('p', { class: 'hint' }, matchMedia('(display-mode: standalone)').matches ? 'Installed on this device.' : 'On iPad: tap Share, then Add to Home Screen. Safari may clear notes kept in a normal tab, so install before taking real notes.'));
@@ -203,7 +211,7 @@ function handwritingBox() {
   const el = h('div', {}), draw = () => {
     if (el.was && !el.isConnected) return Store.events.removeEventListener('handwriting', draw); if (el.isConnected) el.was = true;
     const s = Hand.state, text = s.phase === 'loading' ? `Getting the handwriting reader ready: ${Math.round(s.progress * 100)}%` : s.phase === 'reading' ? `Reading your handwriting: ${s.left} note${s.left === 1 ? '' : 's'} to go` : s.phase === 'ready' ? 'On. New writing is read a few seconds after you stop.' : 'Finds words you wrote by hand. They are read on this device and never sent to a recognition service. Works best with English.';
-    el.replaceChildren(h('p', {}, text), s.error ? h('p', { class: 'bad' }, s.error) : '', s.on && s.phase !== 'error' ? h('button', { onclick: () => Hand.turnOff() }, 'Turn off') : h('button', { class: 'primary', onclick: () => Hand.turnOn() }, s.phase === 'error' ? 'Try again' : `Turn on (downloads ${Hand.SIZE_MB} MB once)`));
+    setKids(el, h('p', {}, text), s.error ? h('p', { class: 'bad' }, s.error) : '', s.on && s.phase !== 'error' ? h('button', { onclick: () => Hand.turnOff() }, 'Turn off') : h('button', { class: 'primary', onclick: () => Hand.turnOn() }, s.phase === 'error' ? 'Try again' : `Turn on (downloads ${Hand.SIZE_MB} MB once)`));
   };
   Store.events.addEventListener('handwriting', draw); draw(); setTimeout(draw); return el;
 }
@@ -213,7 +221,7 @@ async function start() {
   // One tab at a time: two would overwrite each other's copy of a note.
   if (navigator.locks) {
     const got = await new Promise(ok => navigator.locks.request('noteful2', { ifAvailable: true }, l => { ok(!!l); return l ? new Promise(() => {}) : null; }));
-    if (!got) { root.replaceChildren(h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 is open in another tab'), h('p', {}, 'Close the other one, then reload here.'), h('button', { class: 'primary', onclick: () => location.reload() }, 'Reload'))); return; }
+    if (!got) { setKids(root, h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 is open in another tab'), h('p', {}, 'Close the other one, then reload here.'), h('button', { class: 'primary', onclick: () => location.reload() }, 'Reload'))); return; }
   }
   await Store.open(); sort = await Store.kv('sort', 'updated'); paper = await Store.kv('paper', paper); navigator.storage?.persist?.().catch(() => {});
   let warned = 0; Store.events.addEventListener('save-error', e => { console.error(e.detail); if (Date.now() - warned > 5000) { warned = Date.now(); toast('Could not save! The device may be out of storage. Export this note before closing it.'); } });
@@ -227,4 +235,4 @@ async function offline() {
     if (reg.waiting) offer(reg.waiting);
     reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); }); });
 }
-start().catch(e => { console.error(e); root.replaceChildren(h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 could not start'), h('p', {}, e.message), h('button', { onclick: () => location.reload() }, 'Try again'))); });
+start().catch(e => { console.error(e); setKids(root, h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 could not start'), h('p', {}, e.message), h('button', { onclick: () => location.reload() }, 'Try again'))); });

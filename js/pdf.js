@@ -1,6 +1,6 @@
 // PDF import, on-screen rendering and export.
 import * as Store from './store.js';
-import { runs, ruling, ordered, wrap, drawItem, loadImages } from './ink.js';
+import { runs, dashes, ruling, ordered, layout, drawItem, loadImages } from './ink.js';
 
 let lib;
 async function pdfjs() {
@@ -33,8 +33,19 @@ export function openPdf(asset) {
 /** Render part of an imported PDF page. Region is in page units. */
 export async function renderPdfPage(canvas, bg, region, scale) {
   const page = await (await openPdf(bg.asset)).getPage(bg.page);
-  const viewport = page.getViewport({ scale, offsetX: -region.x * scale, offsetY: -region.y * scale });
+  const [x, y] = bg.r || [0, 0]; // where the original sits, if the page was made larger or smaller
+  const viewport = page.getViewport({ scale, offsetX: (x - region.x) * scale, offsetY: (y - region.y) * scale });
   await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+}
+
+/** Open a PDF to look up page sizes and text. */
+export async function readPdf(buf) {
+  const doc = await (await pdfjs()).getDocument({ data: buf.slice(0), isEvalSupported: false }).promise;
+  return { close: () => doc.destroy(), async page(i, withText) {
+    const page = await doc.getPage(i), v = page.getViewport({ scale: 1 });
+    const text = withText ? await page.getTextContent().then(t => t.items.map(x => x.str + (x.hasEOL ? '\n' : '')).join(''), () => '') : '';
+    page.cleanup(); return { w: Math.round(v.width * 100) / 100, h: Math.round(v.height * 100) / 100, text };
+  } };
 }
 
 /** Read a PDF file into new page records. */
@@ -76,7 +87,7 @@ const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
 export async function buildPdf(note, { all = false } = {}) {
   const L = await pdflib(), doc = await L.PDFDocument.create();
   doc.setTitle(note.title); doc.setCreator('Noteful2');
-  const fonts = { r: await doc.embedFont(L.StandardFonts.Helvetica), b: await doc.embedFont(L.StandardFonts.HelveticaBold) };
+  const fonts = {}, fontFor = s => { const k = 'Helvetica' + (s.b && s.i ? 'BoldOblique' : s.b ? 'Bold' : s.i ? 'Oblique' : ''); return fonts[k] ||= doc.embedFont(L.StandardFonts[k]); };
   const list = await Store.notePages(note);
   if (list.length !== note.pages.length) throw new Error(`Some pages of "${note.title}" are not on this device yet`);
 
@@ -89,15 +100,21 @@ export async function buildPdf(note, { all = false } = {}) {
     try {
       const src = await L.PDFDocument.load(a.buf.slice(0));
       const copies = await doc.copyPages(src, want.map(p => p.bg.page - 1));
-      want.forEach((p, i) => originals.set(p.id, copies[i]));
+      // A moved and turned page is rare enough to be added as an image instead.
+      want.forEach((p, i) => { if (!p.bg.r || copies[i].getRotation().angle % 360 === 0) originals.set(p.id, copies[i]); });
     } catch { /* Encrypted or unusual file: those pages are added as images below. */ }
   }
   const images = new Map();
+  const anyImage = async a => { // a format PDFs cannot hold: redraw it if this browser can read it
+    const im = await createImageBitmap(new Blob([a.buf], { type: a.type })).catch(() => null); if (!im) return null;
+    const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; c.getContext('2d').drawImage(im, 0, 0);
+    const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.9)); return doc.embedJpg(await blob.arrayBuffer());
+  };
   const embed = async (asset) => {
     if (!images.has(asset)) {
       const a = await Store.getAsset(asset);
       if (!a) throw new Error(`An image in "${note.title}" is not on this device yet`);
-      images.set(asset, await (a.type === 'image/png' ? doc.embedPng(a.buf) : doc.embedJpg(a.buf)));
+      images.set(asset, a.type === 'image/png' ? await doc.embedPng(a.buf) : a.type === 'image/jpeg' ? await doc.embedJpg(a.buf) : await anyImage(a));
     }
     return images.get(asset);
   };
@@ -107,11 +124,12 @@ export async function buildPdf(note, { all = false } = {}) {
     let page = originals.get(p.id), m = [1, 0, 0, -1, 0, p.h];
     if (page) {
       doc.addPage(page);
-      const c = page.getCropBox(), r = ((page.getRotation().angle % 360) + 360) % 360;
+      let c = page.getCropBox(); const r = ((page.getRotation().angle % 360) + 360) % 360;
+      if (p.bg.r) { c = { x: c.x - p.bg.r[0], y: c.y + c.height + p.bg.r[1] - p.h, width: p.w, height: p.h }; page.setMediaBox(c.x, c.y, c.width, c.height); page.setCropBox(c.x, c.y, c.width, c.height); }
       m = r === 90 ? [0, 1, 1, 0, c.x, c.y] : r === 180 ? [-1, 0, 0, 1, c.x + c.width, c.y]
         : r === 270 ? [0, -1, -1, 0, c.x + c.width, c.y + c.height] : [1, 0, 0, -1, c.x, c.y + c.height];
     } else page = doc.addPage([p.w, p.h]);
-    const state = new Map();
+    const state = new Map(), names = new Map();
     const alpha = a => {
       if (!state.has(a)) state.set(a, page.node.newExtGState('NG', doc.context.obj({ Type: 'ExtGState', ca: a, CA: a })));
       op(L.setGraphicsState(state.get(a)));
@@ -140,11 +158,14 @@ export async function buildPdf(note, { all = false } = {}) {
     }
     for (const it of ordered(p.items, note.layers, all)) {
       op(L.pushGraphicsState());
+      if (it.r) { const hh = it.t === 't' ? layout(it).h : it.h, cx = it.x + it.w / 2, cy = it.y + hh / 2, co = Math.cos(it.r), si = Math.sin(it.r); op(L.concatTransformationMatrix(co, si, -si, co, cx - cx * co + cy * si, cy - cx * si - cy * co)); }
       if (it.t === 's') {
         // Study tape is see-through here: a backup must never hide what is under it.
-        if (it.tool === 'hl' || it.tool === 'tape') alpha(0.35);
+        if (it.tool === 'hl' || it.tool === 'tape') alpha(it.tool === 'hl' && it.a || 0.35);
         op(L.setStrokingRgbColor(...rgb(it.c)), L.setLineJoin(L.LineJoinStyle.Round), L.setLineCap(it.tool === 'tape' ? L.LineCapStyle.Butt : L.LineCapStyle.Round));
-        for (const r of runs(it)) {
+        if (it.fill) { if (it.fa) alpha(it.fa); op(L.setFillingRgbColor(...rgb(it.fill))); for (let i = 0; i < it.p.length; i += 3) op((i ? L.lineTo : L.moveTo)(it.p[i], it.p[i + 1])); op(L.fill()); if (it.fa) alpha(it.tool === 'hl' ? 0.35 : 1); }
+        if (it.dash) op(L.setDashPattern(dashes(it), 0));
+        if (it.w) for (const r of runs(it)) {
           op(L.setLineWidth(r.w), L.moveTo(r.x, r.y)); let x = r.x, y = r.y;
           for (let i = 0; i < r.q.length; i += 4) {
             const [cx, cy, ex, ey] = r.q.slice(i, i + 4), t = 2 / 3;
@@ -152,18 +173,19 @@ export async function buildPdf(note, { all = false } = {}) {
           }
           op(L.stroke());
         }
-      } else if (it.t === 'i') drawImage(await embed(it.asset), it.x, it.y, it.w, it.h);
+      } else if (it.t === 'i') { const im = await embed(it.asset); if (im) drawImage(im, it.x, it.y, it.w, it.h); }
       else if (it.text.trim()) {
-        const font = it.bold ? fonts.b : fonts.r, lines = wrap(it);
-        let enc; try { enc = lines.map(l => font.encodeText(l)); } catch { enc = null; }
+        const { lines, h: high } = layout(it), all = lines.flatMap(l => l.segs.map(s => ({ ...s, y: l.y })));
+        let enc; try { if (!all.some(s => s.f)) enc = await Promise.all(all.map(async s => { const font = await fontFor(s); return { s, font, bytes: font.encodeText(s.text.replace(/\t/g, ' ')) }; })); } catch { enc = null; }
         if (enc) {
-          const name = page.node.newFontDictionary('NF', font.ref);
-          op(L.beginText(), L.setFillingRgbColor(...rgb(it.c)), L.setFontAndSize(name, it.size));
-          enc.forEach((e, i) => op(L.setTextMatrix(1, 0, 0, -1, it.x, it.y + it.size * (1 + i * 1.3)), L.showText(e)));
-          op(L.endText());
+          for (const { s, font, bytes } of enc) {
+            if (!names.has(font)) names.set(font, page.node.newFontDictionary('NF', font.ref));
+            op(L.beginText(), L.setFillingRgbColor(...rgb(s.c)), L.setFontAndSize(names.get(font), s.size), L.setTextMatrix(1, 0, 0, -1, s.x, s.y), L.showText(bytes), L.endText());
+            if (s.u) op(L.setStrokingRgbColor(...rgb(s.c)), L.setLineWidth(Math.max(0.5, s.size * 0.06)), L.moveTo(s.x, s.y + s.size * 0.12), L.lineTo(s.x + s.w, s.y + s.size * 0.12), L.stroke());
+          }
         } else { // Emoji and non-Latin scripts: draw with system fonts, add as a picture.
-          const hgt = lines.length * it.size * 1.3 + it.size * 0.3, c = document.createElement('canvas'), g = c.getContext('2d');
-          c.width = Math.ceil(it.w * 3); c.height = Math.ceil(hgt * 3); g.scale(3, 3); g.translate(-it.x, -it.y); drawItem(g, it);
+          const hgt = high + it.size * 0.3, c = document.createElement('canvas'), g = c.getContext('2d');
+          c.width = Math.ceil(it.w * 3); c.height = Math.ceil(hgt * 3); g.scale(3, 3); g.translate(-it.x, -it.y); drawItem(g, { ...it, r: 0 });
           const blob = await new Promise(ok => c.toBlob(ok, 'image/png'));
           drawImage(await doc.embedPng(await blob.arrayBuffer()), it.x, it.y, it.w, hgt);
         }

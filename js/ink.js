@@ -44,8 +44,10 @@ export function bounds(it) {
       x0 = Math.min(x0, it.p[i]); x1 = Math.max(x1, it.p[i]); y0 = Math.min(y0, it.p[i + 1]); y1 = Math.max(y1, it.p[i + 1]);
     }
     const m = it.w; b = { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m, h: y1 - y0 + 2 * m };
-  } else if (it.t === 't') b = { x: it.x, y: it.y, w: it.w, h: Math.max(1, wrap(it).length) * it.size * 1.3 };
-  else b = { x: it.x, y: it.y, w: it.w, h: it.h };
+  } else {
+    b = { x: it.x, y: it.y, w: it.w, h: it.t === 't' ? layout(it).h : it.h };
+    if (it.r) { const c = Math.abs(Math.cos(it.r)), s = Math.abs(Math.sin(it.r)), w = b.w * c + b.h * s, h = b.w * s + b.h * c; b = { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h }; }
+  }
   boxCache.set(it, b);
   return b;
 }
@@ -55,42 +57,78 @@ export function unionBounds(items) {
 }
 
 const measure = document.createElement('canvas').getContext('2d');
-export const fontOf = it => `${it.bold ? 'bold ' : ''}${it.size}px ${FONT}`;
-export function wrap(it) {
-  let lines = wrapCache.get(it);
-  if (lines) return lines;
-  measure.font = fontOf(it); lines = [];
-  const fits = s => measure.measureText(s).width <= it.w;
+const css = r => `${r.i ? 'italic ' : ''}${r.b ? 'bold ' : ''}${r.size}px ${r.f ? `"${r.f.replace(/["\\]/g, '')}", ` : ''}${FONT}`;
+/**
+ * Lay out a text box. Returns { h, lines: [{ y, segs: [{ x, w, text, size, c, b, i, u, f }] }] },
+ * where y is the baseline. A paragraph that starts with a tab and a list marker is indented.
+ * `it.rs` holds optional style runs: { n: characters, s: size factor, c, b, i, u, f }.
+ */
+export function layout(it) {
+  let out = wrapCache.get(it);
+  if (out) return out;
+  const runs = [], lh = it.lh || 1.3, base = it.lh ? 0.92 : 1; let at = 0;
+  for (const r of it.rs?.length ? it.rs : [{ n: it.text.length }]) { runs.push({ from: at, to: at += r.n, size: it.size * (r.s || 1), c: r.c || it.c, b: r.b || it.bold, i: r.i, u: r.u, f: r.f }); }
+  runs.at(-1).to = Infinity;
+  /** Split characters a..b into pieces of one style, with their widths. */
+  const split = (a, b) => runs.filter(r => r.from < b && r.to > a).map(r => {
+    const text = it.text.slice(Math.max(a, r.from), Math.min(b, r.to)); measure.font = css(r); return { ...r, text, w: measure.measureText(text).width };
+  });
+  const width = (a, b) => split(a, b).reduce((s, p) => s + p.w, 0), trimmed = (a, b) => { while (b > a && /\s/.test(it.text[b - 1])) b--; return b; };
+  const lines = []; let y = it.y, pos = 0;
+  const push = (a, b, shift = 0) => {
+    b = trimmed(a, b); const segs = split(a, b), size = Math.max(...(segs.length ? segs : [runs.find(r => r.to > a)]).map(s => s.size)), w = segs.reduce((s, p) => s + p.w, 0);
+    let x = it.x + shift + (it.al === 1 ? (it.w - shift - w) / 2 : it.al === 2 ? it.w - shift - w : 0); for (const s of segs) { s.x = x; x += s.w; }
+    lines.push({ y: y + size * base, segs }); y += size * lh;
+  };
   for (const para of it.text.split('\n')) {
-    let line = '';
-    for (let word of para.split(/(?<=\s)/)) {
-      if (fits((line + word).trimEnd())) { line += word; continue; }
-      if (line) { lines.push(line.trimEnd()); line = ''; }
-      while (!fits(word.trimEnd()) && word.length > 1) {
-        let n = 1; while (n < word.length && fits(word.slice(0, n + 1))) n++;
-        lines.push(word.slice(0, n)); word = word.slice(n);
-      }
-      line = word;
+    let from = pos, end = pos, shift = 0, body = para, mark = null;
+    const list = /^(\t+)([\u2022\u25e6]|\d{1,3}\.) /.exec(para), step = it.li || it.size * 3.6;
+    if (list) {
+      shift = Math.min(step * (0.5 + list[1].length / 2), it.w * 0.6); from = end = pos + list[0].length; body = para.slice(list[0].length);
+      [mark] = split(pos + list[1].length, from - 1); mark.x = it.x + shift - Math.max(step * 0.36, mark.w + step * 0.08);
     }
-    lines.push(line.trimEnd());
+    const room = it.w - shift, first = lines.length;
+    for (const word of body.split(/(?<=\s)/)) {
+      const to = end + word.length;
+      if (width(from, trimmed(from, to)) <= room + 0.5) { end = to; continue; }
+      if (end > from) { push(from, end, shift); from = end; }
+      while (to - from > 1 && width(from, trimmed(from, to)) > room + 0.5) { let n = from + 1; while (n < to && width(from, n + 1) <= room) n++; push(from, n, shift); from = n; }
+      end = to;
+    }
+    push(from, end, shift); if (mark) lines[first].segs.unshift(mark); pos += para.length + 1;
   }
-  wrapCache.set(it, lines);
-  return lines;
+  wrapCache.set(it, out = { lines, h: Math.max(it.size, y - it.y) });
+  return out;
+}
+/** Keep the styles of the text that stayed when a text box is edited. */
+export function restyle(it, text) {
+  if (!it.rs) return { ...it, text };
+  const a = it.text; let p = 0, q = 0; const most = Math.min(a.length, text.length);
+  while (p < most && a[p] === text[p]) p++; while (q < most - p && a[a.length - 1 - q] === text[text.length - 1 - q]) q++;
+  let at = 0, added = text.length - p - q, rs = it.rs.map(r => { const from = at, to = at += r.n; const keep = Math.max(0, Math.min(to, p) - from) + Math.max(0, to - Math.max(from, a.length - q)); let n = keep; if (added && to >= p) { n += added; added = 0; } return { ...r, n }; });
+  rs = rs.filter(r => r.n); if (added && rs.length) rs.at(-1).n += added;
+  return { ...it, text, rs };
 }
 
 // ---------- images ----------
 const images = new Map();
 export function image(asset, onload) {
   const hit = images.get(asset);
-  if (hit) { if (hit.img) return hit.img; if (onload) hit.wait.push(onload); return null; }
-  const e = { img: null, wait: onload ? [onload] : [] };
-  images.set(asset, e);
+  if (hit) { hit.used = performance.now(); if (hit.img) return hit.img; if (onload && !hit.bad) hit.wait.push(onload); return null; }
+  const e = { img: null, wait: onload ? [onload] : [], used: performance.now() };
+  images.set(asset, e); tidy();
   Store.getAsset(asset).then(async a => {
     if (!a) { images.delete(asset); return; }
     const img = new Image(); img.src = URL.createObjectURL(new Blob([a.buf], { type: a.type }));
     await img.decode(); e.img = img; e.wait.forEach(f => f()); e.wait = [];
-  }).catch(() => images.delete(asset));
+  }).catch(() => { e.bad = true; e.wait.forEach(f => f()); e.wait = []; });
   return null;
+}
+/** Forget pictures that have not been drawn lately, so a long library does not fill the memory. */
+function tidy() {
+  if (images.size < 60) return;
+  const old = [...images].filter(([, e]) => performance.now() - e.used > 8000 && !e.wait.length).sort((a, b) => a[1].used - b[1].used);
+  for (const [k, e] of old.slice(0, images.size - 40)) { if (e.img) URL.revokeObjectURL(e.img.src); images.delete(k); }
 }
 export async function loadImages(items) {
   for (const it of items) if (it.t === 'i' && !image(it.asset)) {
@@ -99,24 +137,30 @@ export async function loadImages(items) {
 }
 
 // ---------- drawing ----------
+/** Imported lines can be dashed (1) or dotted (2). */
+export const dashes = s => s.dash === 2 ? [0.01, s.w * 2.2] : [s.w * 3, s.w * 3];
 export function drawStroke(g, s, opts = {}) {
   g.lineJoin = 'round'; g.strokeStyle = s.c;
   g.lineCap = s.tool === 'tape' ? 'butt' : 'round';
   const base = g.globalAlpha;
-  if (s.tool === 'hl') g.globalAlpha = base * 0.35;
+  if (s.tool === 'hl') g.globalAlpha = base * (s.a || 0.35);
   if (s.tool === 'tape' && opts.revealed?.has(s.id)) g.globalAlpha = base * 0.15;
-  for (const r of runs(s)) {
+  if (s.fill) { g.fillStyle = s.fill; g.beginPath(); for (let i = 0; i < s.p.length; i += 3) g[i ? 'lineTo' : 'moveTo'](s.p[i], s.p[i + 1]); if (s.fa) g.globalAlpha = base * s.fa; g.fill(); if (s.fa) g.globalAlpha = base; }
+  if (s.dash) g.setLineDash(dashes(s));
+  if (s.w) for (const r of runs(s)) {
     g.lineWidth = r.w; g.beginPath(); g.moveTo(r.x, r.y);
     for (let i = 0; i < r.q.length; i += 4) g.quadraticCurveTo(r.q[i], r.q[i + 1], r.q[i + 2], r.q[i + 3]);
     g.stroke();
   }
+  if (s.dash) g.setLineDash([]);
   g.globalAlpha = base;
 }
 export function drawItem(g, it, opts = {}) {
+  if (it.r) { const h = it.t === 't' ? layout(it).h : it.h, cx = it.x + it.w / 2, cy = it.y + h / 2; g.save(); g.translate(cx, cy); g.rotate(it.r); g.translate(-cx, -cy); drawItem(g, { ...it, r: 0 }, opts); g.restore(); return; }
   if (it.t === 's') drawStroke(g, it, opts);
   else if (it.t === 't') {
-    g.fillStyle = it.c; g.font = fontOf(it); g.textBaseline = 'alphabetic';
-    wrap(it).forEach((l, i) => g.fillText(l, it.x, it.y + it.size * (1 + i * 1.3)));
+    g.textBaseline = 'alphabetic';
+    for (const l of layout(it).lines) for (const s of l.segs) { g.fillStyle = s.c; g.font = css(s); g.fillText(s.text, s.x, l.y); if (s.u) g.fillRect(s.x, l.y + s.size * 0.1, s.w, Math.max(0.5, s.size * 0.06)); }
   } else if (it.t === 'i') {
     const img = image(it.asset, opts.onImage);
     if (img) g.drawImage(img, it.x, it.y, it.w, it.h);
@@ -212,6 +256,41 @@ export function transform(it, f) {
   const o = { ...it, x: r(it.x * f.s + f.x), y: r(it.y * f.s + f.y), w: r(it.w * f.s) };
   if (it.t === 't') o.size = r(it.size * f.s); else o.h = r(it.h * f.s);
   return o;
+}
+
+// ---------- scribble to delete ----------
+function hull(pts) {
+  const ps = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), turn = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = list => { const out = []; for (const p of list) { while (out.length > 1 && turn(out.at(-2), out.at(-1), p) <= 0) out.pop(); out.push(p); } out.pop(); return out; };
+  return [...half(ps), ...half(ps.reverse())];
+}
+/** If a stroke is a back-and-forth scribble, return the outline of the area it covers. */
+export function scribble(flat) {
+  const pts = []; for (let i = 0; i < flat.length; i += 3) pts.push([flat[i], flat[i + 1]]);
+  if (pts.length < 12) return null;
+  let len = 0; for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  for (let a = 0; a < 8; a++) { // look for repeated sweeps in any direction
+    const c = Math.cos(a * Math.PI / 8), s = Math.sin(a * Math.PI / 8), v = pts.map(([x, y]) => x * c + y * s), lo = Math.min(...v), hi = Math.max(...v), size = hi - lo;
+    if (size < 12 || len < size * 3.5) continue;
+    let sweeps = 0, dir = 0, peak = v[0];
+    for (const x of v) {
+      if (dir >= 0 && x > peak || dir <= 0 && x < peak) { if (!dir && Math.abs(x - v[0]) > size * 0.4) { dir = Math.sign(x - v[0]); sweeps++; } if (dir || !sweeps) peak = dir ? x : peak; }
+      else if (dir && Math.abs(x - peak) > size * 0.4) { dir = -dir; peak = x; sweeps++; }
+    }
+    if (sweeps >= 5) return hull(pts);
+  }
+  return null;
+}
+/** Writing and typed text that lies mostly inside an area. Pictures and tape are left alone. */
+export function covered(items, area) {
+  if (area.length < 3) return [];
+  return items.filter(it => {
+    if (it.t === 'i' || it.tool === 'tape') return false;
+    let n = 0, all = 0; const test = (x, y) => { all++; if (inside(area, x, y)) n++; };
+    if (it.t === 's') for (let i = 0; i < it.p.length; i += 3) test(it.p[i], it.p[i + 1]);
+    else { const b = bounds(it); for (let i = 0; i <= 8; i++) for (let j = 0; j <= 2; j++) test(b.x + b.w * i / 8, b.y + b.h * (j + 1) / 4); }
+    return n / all >= 0.5;
+  });
 }
 
 // ---------- shape snapping ----------

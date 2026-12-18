@@ -8,6 +8,8 @@ import { buildPdf } from './pdf.js';
 const API = 'https://api.github.com', ROOT = '.noteful/', INDEX = ROOT + 'pdf-index.json';
 const PAUSE = 4000, GAP = 25000, POLL = 60000, PDF_EVERY = 600000, MAX_FILE = 95e6;
 let cfg = null, base = {}, head = null, index = {}, timer = null, running = null, again = false, lastPush = 0, retryAt = 0;
+const sent = new Map(), failed = new Set(); // uploads not yet in a commit, and items to skip for the rest of this run
+const full = b => b.files >= 40 || b.bytes > 40e6 || b.text > 8e6;
 let openNote = null, openedAt = 0; const lastPdf = new Map();
 export const state = { phase: 'off', error: '', last: 0, problems: [] };
 export const config = () => cfg;
@@ -101,9 +103,9 @@ async function run(force) {
   running = (async () => {
     set({ phase: 'syncing' });
     try {
-      state.problems = [];
+      state.problems = []; failed.clear();
       for (let i = 0; ; i++) {
-        try { await cycle(force); break; }
+        try { if (!await cycle(force)) break; i = 0; await saveState(); set({ last: Date.now() }); }
         catch (e) { if (e.status === 409 && e.moved && i < 5) continue; throw e; }
       }
       set({ phase: 'idle', error: '', last: Date.now() }); await saveState();
@@ -156,8 +158,9 @@ async function cycle(force) {
 
   await pull(remote);
   index = remote.has(INDEX) ? JSON.parse(dec.decode(await api(`${repo()}/git/blobs/${remote.get(INDEX)}`, { raw: true }))) : {};
-  await push(tip, commit.tree.sha, remote, force);
+  const more = await push(tip, commit.tree.sha, remote, force);
   await saveState();
+  return more;
 }
 
 async function pull(remote) {
@@ -165,7 +168,7 @@ async function pull(remote) {
   const rank = p => p.startsWith(ROOT + 'folders/') ? 0 : p.endsWith('/note.json') ? 1 : 2;
   for (const level of [0, 1, 2]) await pool(changed.filter(([p]) => rank(p) === level), 6, async ([path, sha]) => {
     const text = dec.decode(await api(`${repo()}/git/blobs/${sha}`, { raw: true }));
-    await mergeIn(level, path, JSON.parse(text), text); base[path] = sha;
+    if (await mergeIn(level, path, JSON.parse(text), text) !== 'later') base[path] = sha;
   });
   // Files used by notes but missing here, such as images, recordings and original PDFs.
   const have = new Set(await Store.keys('assets'));
@@ -188,7 +191,8 @@ async function mergeIn(level, path, theirs, text) {
     return Store.saveNote(live, canonDiffers(live, text));
   }
   const n = Store.notes.get(theirs.note);
-  if (!n || n.deleted || n.deadPages[theirs.id]) return;
+  if (!n) return 'later'; // its note is still being uploaded by the other device
+  if (n.deleted || n.deadPages[theirs.id]) return;
   const mine = await Store.getPage(theirs.id), out = mergePage(mine, theirs);
   if (mine) { for (const k in mine) delete mine[k]; Object.assign(mine, out); }
   const live = mine || out, differs = canonDiffers(live, text);
@@ -198,15 +202,53 @@ async function mergeIn(level, path, theirs, text) {
 const canonDiffers = (v, text) => canon(v) !== text;
 
 const pagePath = p => `${ROOT}notes/${p.note}/pages/${p.id}.json`;
+/** Work in an order that makes every note complete before the next one starts. */
+function dirtyInOrder() {
+  const keys = new Set([...Store.dirty.keys()].filter(k => k.startsWith('folder:')));
+  for (const n of Store.notes.values()) for (const k of [...(n.assets || []).map(a => 'asset:' + a), ...(n.pages || []).map(p => 'page:' + p), 'note:' + n.id]) if (Store.dirty.has(k)) keys.add(k);
+  for (const k of Store.dirty.keys()) keys.add(k);
+  return [...keys].filter(k => !failed.has(k)).map(k => [k, Store.dirty.get(k)]);
+}
+/** Sends one batch as one commit. Returns true when there is more to send. */
 async function push(tip, treeSha, remote, force) {
+  const batch = { files: 0, bytes: 0, text: 0 }; let more = false;
+  const send = async (key, bytes) => {
+    if (!sent.has(key)) { sent.set(key, await upload(bytes)); batch.files++; batch.bytes += bytes.length; }
+    return sent.get(key);
+  };
   const entries = [], cleaned = [], newBase = {}, names = new Set();
   const addJson = async (path, value) => {
     const text = canon(value), sha = await blobSha(enc.encode(text));
-    newBase[path] = sha; if (remote.get(path) !== sha) entries.push({ path, mode: '100644', type: 'blob', content: text });
+    newBase[path] = sha; if (remote.get(path) !== sha) { entries.push({ path, mode: '100644', type: 'blob', content: text }); batch.text += text.length; }
   };
   const remove = path => { if (remote.has(path)) entries.push({ path, mode: '100644', type: 'blob', sha: null }); };
 
-  for (const [key, rev] of [...Store.dirty]) {
+  // PDFs: new versions where due, plus moves after a rename or folder change.
+  const next = structuredClone(index), want = pdfPaths(Store.notes.values(), Store.folders), handled = new Set(), tried = new Set();
+  const waiting = k => Store.dirty.has(k) && !handled.has(k) && !failed.has(k);
+  const pdfs = async () => {
+    for (const { id } of pdfDue(force)) {
+      const n = Store.notes.get(id), mark = n.touched;
+      if (tried.has(id) || failed.has('pdf:' + id) || waiting('note:' + id) || (n.pages || []).some(p => waiting('page:' + p))) continue;
+      if (full(batch)) { more = true; return; }
+      tried.add(id);
+      try {
+        const key = `pdf:${id}:${mark}`;
+        if (!sent.has(key)) {
+          const bytes = await buildPdf(n, { all: true });
+          if (bytes.length > MAX_FILE) throw new Error('the PDF is larger than GitHub allows');
+          await send(key, bytes);
+        }
+        next[id] = { path: want.get(id), stamp: mark, sha: sent.get(key) }; lastPdf.set(id, Date.now()); names.add(n.title);
+      } catch (e) { if ([0, 401, 429].includes(e.status)) throw e; failed.add('pdf:' + id); state.problems.push(`"${n.title}" has no up-to-date PDF: ${e.message}`); }
+    }
+  };
+  await pdfs(); // notes finished by an earlier batch come first
+
+  const queue = dirtyInOrder(); set({ left: queue.length });
+  for (const [key, rev] of queue) {
+    if (full(batch)) { more = true; break; }
+    handled.add(key);
     const [kind, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
     if (kind === 'folder') await addJson(`${ROOT}folders/${id}.json`, Store.folders.get(id));
     else if (kind === 'note') await addJson(`${ROOT}notes/${id}/note.json`, Store.notes.get(id));
@@ -218,31 +260,24 @@ async function push(tip, treeSha, remote, force) {
       if (a && !remote.has(path)) {
         try {
           if (a.buf.byteLength > MAX_FILE) throw new Error('it is larger than GitHub allows');
-          entries.push({ path, mode: '100644', type: 'blob', sha: await upload(new Uint8Array(a.buf)) });
-        } catch (e) { if ([0, 401, 429].includes(e.status)) throw e; state.problems.push(`An attached ${id.split('.').pop()} file was not backed up: ${e.message}`); continue; }
+          entries.push({ path, mode: '100644', type: 'blob', sha: await send(key, new Uint8Array(a.buf)) });
+        } catch (e) { if ([0, 401, 429].includes(e.status)) throw e; failed.add(key); state.problems.push(`An attached ${id.split('.').pop()} file was not backed up: ${e.message}`); continue; }
       }
     }
     cleaned.push([key, rev]);
   }
   // Data files of deleted pages and notes. They stay in the repository's history.
   const used = new Set([...Store.notes.values()].flatMap(n => n.assets || []));
+  // Only files this device has seen in use: others may belong to a note that is still on its way.
+  for (const a of used) base[`${ROOT}assets/${a}`] = 1;
   for (const path of remote.keys()) {
     const m = path.match(/^\.noteful\/notes\/([^/]+)\/pages\/([^/]+)\.json$/), n = m && Store.notes.get(m[1]);
     if (n && (n.deleted || n.deadPages[m[2]])) remove(path);
     const a = path.match(/^\.noteful\/assets\/(.+)$/);
-    if (a && !used.has(a[1])) remove(path);
+    if (a && !used.has(a[1]) && base[path]) remove(path);
   }
 
-  // PDFs: new versions where due, plus moves after a rename or folder change.
-  const next = structuredClone(index), want = pdfPaths(Store.notes.values(), Store.folders), due = new Set(pdfDue(force).map(n => n.id));
-  for (const id of due) {
-    const n = Store.notes.get(id), mark = n.touched;
-    try {
-      const bytes = await buildPdf(n, { all: true });
-      if (bytes.length > MAX_FILE) throw new Error('the PDF is larger than GitHub allows');
-      next[id] = { path: want.get(id), stamp: mark, sha: await upload(bytes) }; lastPdf.set(id, Date.now()); names.add(n.title);
-    } catch (e) { if ([0, 401, 429].includes(e.status)) throw e; state.problems.push(`"${n.title}" has no up-to-date PDF: ${e.message}`); }
-  }
+  if (!more) await pdfs();
   for (const id in next) { if (!want.has(id)) delete next[id]; else next[id].path = want.get(id); }
   const taken = new Set(Object.values(next).map(e => e.path));
   for (const e of Object.values(index)) if (!taken.has(e.path)) remove(e.path);
@@ -263,4 +298,6 @@ async function push(tip, treeSha, remote, force) {
   } else head = tip;
   Object.assign(base, newBase); index = next;
   await Store.clean(cleaned);
+  sent.clear(); Store.evictPages(openNote);
+  return more;
 }

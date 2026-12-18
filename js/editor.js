@@ -6,7 +6,7 @@ import * as Audio from './audio.js';
 import { uid, stamp } from './merge.js';
 import { importPdf, importImage, renderPdfPage } from './pdf.js';
 import { matchLines } from './search.js';
-import { h, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
+import { h, setKids, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
 
 const GAP = 20, MAX_PX = 9e6, r2 = v => Math.round(v * 100) / 100;
 export const COLORS = ['#1b1b1f', '#2458d3', '#d92d3a', '#1d8a4e', '#e07b00', '#7a3fc4', '#f4c20d', '#ff7ab6', '#ffffff'];
@@ -25,7 +25,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   Sync.setOpenNote(note.id);
 
   const view = { x: 0, y: 0, z: 1 }, mounted = new Map(), revealed = new Set();
-  let tops = [], docH = 0, docW = 0, layer = note.layers.at(-1).id, undo = [], redo = [], sel = null, play = null, closed = false;
+  let tops = [], docH = 0, docW = 0, layer = (note.layers.findLast(l => !l.hidden) || note.layers.at(-1)).id, undo = [], redo = [], sel = null, play = null, closed = false;
   let touched = false;
 
   // ---------- layout ----------
@@ -41,7 +41,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     recBtn, btn('search', 'Search in note', searchNote), btn('pages', 'Pages', () => panel('pages')), btn('layers', 'Layers', () => panel('layers')),
     btn('share', 'Export PDF', () => exportNote(note)), btn('more', 'More', e => moreMenu(e.currentTarget)));
   const el = h('div', { class: 'editor' }, head, bar, h('div', { class: 'work' }, port, side), player);
-  root.replaceChildren(el);
+  setKids(root, el);
 
   const dpr = () => Math.min(devicePixelRatio || 1, 3);
   let vw = 0, vh = 0;
@@ -287,21 +287,25 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const g = gesture; if (!g) return; let pt = local(e);
     if (g.sel) return moveSelection(pt);
     if (g.s) {
-      if (g.snapped) return;
+      if (g.snapped || g.wiped) return;
       if (g.edge) pt = g.edge(pt);
       const [x, y] = toPage(g.i, ...pt), s = g.s.p, n = s.length;
       if (g.tool === 'tape') { g.s.p = [g.x, g.y, 1, r2(x), r2(y), 1]; g.s.sh = 1; return; }
       const f = factor(e, g.tool);
       if (n && Math.hypot(x - s[n - 3], y - s[n - 2]) < 0.7 / view.z) return;
       s.push(r2(x), r2(y), r2(n ? s[n - 1] * 0.6 + f * 0.4 : f * 0.8));
-      if (prefs.snap && !g.edge && g.tool !== 'pencil') {
+      if (!g.edge) {
         if (!g.hold || Math.hypot(pt[0] - g.hold[0], pt[1] - g.hold[1]) > 4) { g.hold = pt; clearTimeout(g.timer); g.timer = setTimeout(() => snap(g), 550); }
       }
     } else if (g.tool === 'eraser') erase(pt);
     else if (g.poly) g.poly.push(toPage(g.i, ...pt));
   }
   function snap(g) {
-    if (gesture !== g) return; const p = Ink.recognise(g.s.p); if (!p) return;
+    if (gesture !== g) return;
+    const area = Ink.scribble(g.s.p), under = area ? Ink.covered(visible(g.p), area) : [];
+    if (under.length) { g.wiped = true; g.s.p = []; g.drawn = 0; clearLive(); return apply({ pid: g.p.id, remove: under, add: [] }); }
+    if (!prefs.snap || g.tool === 'pencil') return;
+    const p = Ink.recognise(g.s.p); if (!p) return;
     g.snapped = true; g.s = { ...g.s, p, sh: 1 }; frame();
   }
   let framed = false;
@@ -376,8 +380,8 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     sel = { i, pid: p.id, items, ids: new Set(items.map(x => x.id)), box: Ink.unionBounds(items), f: { x: 0, y: 0, s: 1 } };
     repaint(p.id); drawOverlay();
     const act = (name, label, fn) => h('button', { onclick: fn }, icon(name, 18), label);
-    selbar.replaceChildren(
-      h('button', { onclick: e => { const row = h('div', { class: 'swatches' }, COLORS.map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': `Color ${c}`, onclick: () => replace(sel.items.map(x => x.t === 'i' ? x : { ...x, c })) }))); selbar.replaceChildren(row); } }, 'Color'),
+    setKids(selbar, 
+      h('button', { onclick: e => { const row = h('div', { class: 'swatches' }, COLORS.map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': `Color ${c}`, onclick: () => replace(sel.items.map(x => x.t === 'i' ? x : { ...x, c, ...(x.fill && { fill: c }), ...(x.rs && { rs: x.rs.map(({ c: _, ...r }) => r) }) })) }))); setKids(selbar, row); } }, 'Color'),
       act('copy', 'Copy', () => { clipboard = structuredClone(sel.items); toast('Copied'); deselect(); updateBar(); }),
       act('copy', 'Duplicate', () => { const items = sel.items; const i2 = sel.i; deselect(); paste(i2, items, 14); }),
       note.layers.length > 1 && act('layers', 'Layer', e => menu(e.currentTarget, note.layers.map(l => ['layers', l.name, () => replace(sel.items.map(x => ({ ...x, l: l.id })))]))),
@@ -435,14 +439,14 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   function moveText() {
     if (!editing) return; const { i, it, area } = editing, p = pages[i], z = view.z; if (!p) return;
-    Object.assign(area.style, { left: (it.x + left(p) - view.x) * z + 'px', top: (it.y + tops[i] - view.y) * z + 'px', width: it.w * z + 'px', font: `${it.bold ? 'bold ' : ''}${it.size * z}px/1.3 ${Ink.FONT}`, color: it.c, height: 'auto' });
+    Object.assign(area.style, { left: (it.x + left(p) - view.x) * z + 'px', top: (it.y + tops[i] - view.y) * z + 'px', width: it.w * z + 'px', font: `${it.bold ? 'bold ' : ''}${it.size * z}px/${it.lh || 1.3} ${Ink.FONT}`, textAlign: ['left', 'center', 'right'][it.al || 0], color: it.c, height: 'auto' });
     area.style.height = area.scrollHeight + 'px';
   }
   function commitText() {
     if (!editing) return; const { pid, it, area } = editing; editing = null; const text = area.value.replace(/\s+$/, ''); area.remove();
     const { fresh, ...old } = it;
     if (text === it.text) return repaint(pid);
-    apply({ pid, remove: fresh ? [] : [old], add: text ? [{ ...old, text }] : [] });
+    apply({ pid, remove: fresh ? [] : [old], add: text ? [Ink.restyle(old, text)] : [] });
   }
 
   // ---------- ruler ----------
@@ -479,7 +483,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     }
     if (t === 'eraser') opts.push(['stroke', 'pixel'].map(k => h('button', { class: 'chip', 'aria-pressed': prefs.eraser === k, onclick: () => { prefs.eraser = k; savePrefs(); updateBar(); } }, k === 'stroke' ? 'Whole stroke' : 'Precise')),
       [7, 12, 24].map(w => h('button', { class: 'size', 'aria-label': `Eraser size ${w}`, 'aria-pressed': prefs.eraserSize === w, onclick: () => { prefs.eraserSize = w; savePrefs(); updateBar(); } }, h('em', { style: { width: w * 0.8 + 4 + 'px', height: w * 0.8 + 4 + 'px' } }))));
-    bar.replaceChildren(h('div', { class: 'group' }, tool('pen', 'pen', 'Pen'), tool('pencil', 'pencil', 'Pencil (tilt to shade)'), tool('hl', 'hl', 'Highlighter'), tool('eraser', 'eraser', 'Eraser'), tool('lasso', 'lasso', 'Select'), tool('text', 'text', 'Text'), tool('tape', 'tape', 'Study tape'),
+    setKids(bar, h('div', { class: 'group' }, tool('pen', 'pen', 'Pen'), tool('pencil', 'pencil', 'Pencil (tilt to shade)'), tool('hl', 'hl', 'Highlighter'), tool('eraser', 'eraser', 'Eraser'), tool('lasso', 'lasso', 'Select'), tool('text', 'text', 'Text'), tool('tape', 'tape', 'Study tape'),
       btn('image', 'Insert image', addImage), btn('ruler', 'Ruler', toggleRuler, { 'aria-pressed': !!ruler }), btn('hand', fingerDraws() ? 'Finger draws. Tap to make it scroll' : 'Finger scrolls. Tap to make it draw', () => { prefs.finger = !fingerDraws(); savePrefs(); updateBar(); toast(prefs.finger ? 'Finger draws. Use two fingers to scroll' : 'Finger scrolls. Only Pencil draws'); }, { 'aria-pressed': fingerDraws() })),
       h('div', { class: 'group opts' }, opts.flat()), clipboard.length ? h('button', { class: 'chip', onclick: () => paste(place.cur, clipboard) }, 'Paste') : '');
   }
@@ -505,12 +509,12 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const [file] = await pickFile('application/pdf,.pdf'); if (!file) return; const at = place.cur + 1;
     try { toast('Importing PDF…'); await Store.addPages(note, await importPdf(file), at); touched = true; await reload(); jump(at); } catch (e) { toast(e.message); }
   }
-  let onlyMarks = false, thumbJob = 0;
+  let listing = 'all', thumbJob = 0;
   async function panel(kind, keep) {
     if (!keep && !side.hidden && side.kind === kind) { side.hidden = true; return; }
     side.kind = kind; side.hidden = false; const top = side.scrollTop;
     if (kind === 'layers') {
-      side.replaceChildren(h('h3', {}, 'Layers'), h('p', { class: 'hint' }, 'New ink goes on the selected layer.'), [...note.layers].reverse().map(l => {
+      setKids(side, h('h3', {}, 'Layers'), h('p', { class: 'hint' }, 'New ink goes on the selected layer.'), [...note.layers].reverse().map(l => {
         const i = note.layers.indexOf(l), put = list => Store.setNote(note, { layers: list }).then(() => { repaintAll(); panel('layers', true); });
         return h('div', { class: 'layer' + (l.id === layer ? ' on' : '') }, h('button', { class: 'name', onclick: () => { layer = l.id; panel('layers', true); } }, l.name),
           btn('eye', l.hidden ? 'Show layer' : 'Hide layer', () => { deselect(); put(note.layers.map(x => x === l ? { ...x, hidden: !x.hidden } : x)); }, { style: { opacity: l.hidden ? 0.3 : 1 } }),
@@ -526,20 +530,22 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       }), h('button', { onclick: async () => { const l = { id: uid(), name: `Layer ${note.layers.length + 1}` }; layer = l.id; await Store.setNote(note, { layers: [...note.layers, l] }); panel('layers', true); } }, icon('plus', 18), 'Add layer'));
       return;
     }
-    const job = ++thumbJob, cards = pages.map((p, i) => ({ p, i })).filter(({ p }) => !onlyMarks || p.bm).map(({ p, i }) => {
+    const rename = async p => { const t = await ask('Page title', p.ot || ''); if (t != null) setPage(p, { ot: t.trim() || undefined }); };
+    const job = ++thumbJob, outline = listing === 'outline', shown = pages.map((p, i) => ({ p, i })).filter(({ p }) => listing === 'all' || (outline ? p.ot : p.bm));
+    const cards = outline ? shown.map(({ p, i }) => h('button', { class: 'entry' + (i === place.cur ? ' on' : ''), onclick: () => jump(i) }, h('span', {}, p.ot), h('small', {}, String(i + 1)))) : shown.map(({ p, i }) => {
       const c = h('canvas'); c.width = 220; c.height = Math.round(220 * p.h / p.w);
       const card = h('div', { class: 'thumb' + (i === place.cur ? ' on' : '') }, h('button', { class: 'pic', 'aria-label': `Go to page ${i + 1}`, onclick: () => jump(i) }, c),
-        h('div', { class: 'row' }, h('span', {}, String(i + 1)), btn('bookmark', p.bm ? 'Remove bookmark' : 'Bookmark', () => setPage(p, { bm: !p.bm }), { class: 'icon' + (p.bm ? ' marked' : '') }),
+        h('div', { class: 'row' }, h('span', { class: 'label' }, p.ot ? `${i + 1}  ${p.ot}` : String(i + 1)), btn('bookmark', p.bm ? 'Remove bookmark' : 'Bookmark', () => setPage(p, { bm: !p.bm }), { class: 'icon' + (p.bm ? ' marked' : '') }),
           btn('more', 'Page options', e => menu(e.currentTarget, [
-            ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['plus', 'Add page after', () => insertPage(i + 1)],
+            ['text', p.ot ? 'Edit title' : 'Add title', () => rename(p)], ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['plus', 'Add page after', () => insertPage(i + 1)],
             ['copy', 'Duplicate', async () => { await Store.addPages(note, [{ ...structuredClone(p), id: uid(), mu: stamp(), dead: {}, items: p.items.map(x => ({ ...structuredClone(x), id: uid() })) }], i + 1); touched = true; reload(); }],
             !p.bg && ['note', 'Change paper', () => paperDialog(p)], ['trash', 'Delete page', () => deletePage(i), 'danger']]))));
       card.draw = () => drawThumb(c, p, note); return card;
     });
-    side.replaceChildren(h('h3', {}, 'Pages'), h('button', { class: 'chip', 'aria-pressed': onlyMarks, onclick: () => { onlyMarks = !onlyMarks; panel('pages', true); } }, 'Bookmarks only'), ...cards, cards.length ? '' : h('p', { class: 'hint' }, 'No bookmarked pages yet.'));
+    setKids(side, h('h3', {}, 'Pages'), h('div', { class: 'chips' }, [['all', 'All'], ['marks', 'Bookmarks'], ['outline', 'Outline']].map(([v, name]) => h('button', { class: 'chip', 'aria-pressed': listing === v, onclick: () => { listing = v; panel('pages', true); } }, name))), cards, cards.length ? '' : h('p', { class: 'hint' }, outline ? 'Pages with a title appear here. Add one from a page\u2019s \u2026 menu.' : 'No bookmarked pages yet.'));
     if (keep) side.scrollTop = top; else side.querySelector('.on')?.scrollIntoView({ block: 'center' });
     const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && job === thumbJob) { io.unobserve(e.target); e.target.draw(); } }), { root: side, rootMargin: '300px' });
-    cards.forEach(c => io.observe(c));
+    if (!outline) cards.forEach(c => io.observe(c));
   }
   async function paperDialog(p) {
     const v = await choosePaper('Change paper', { tpl: p.tpl, paper: p.paper }, true); if (!v) return;
@@ -555,7 +561,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     await dialog('Search in note', close => {
       const out = h('div', { class: 'results' }), i = h('input', { type: 'search', placeholder: 'Handwriting, typed and PDF text', 'aria-label': 'Search in note', 'data-focus': true, oninput: () => {
         const q = i.value.trim().toLowerCase(); out.replaceChildren(); if (!q) return; let n = 0;
-        pages.forEach((p, k) => { for (const [text, y] of [[p.txt || '', 0], ...p.items.filter(x => x.t === 't').map(x => [x.text, x.y])]) { const at = text.toLowerCase().indexOf(q); if (at >= 0 && n++ < 100) out.append(h('button', { onclick: () => { close(); jump(k, Math.max(0, y - 60)); } }, h('b', {}, `Page ${k + 1}`), ' ' + text.slice(Math.max(0, at - 30), at + 70).replace(/\s+/g, ' '))); } });
+        pages.forEach((p, k) => { for (const [text, y] of [[p.ot || '', 0], [p.txt || '', 0], ...p.items.filter(x => x.t === 't').map(x => [x.text, x.y])]) { const at = text.toLowerCase().indexOf(q); if (at >= 0 && n++ < 100) out.append(h('button', { onclick: () => { close(); jump(k, Math.max(0, y - 60)); } }, h('b', {}, `Page ${k + 1}`), ' ' + text.slice(Math.max(0, at - 30), at + 70).replace(/\s+/g, ' '))); } });
         pages.forEach((p, k) => matchLines(p.hw?.lines || [], q).forEach(l => { if (n++ < 100) out.append(h('button', { onclick: () => { close(); showSpot(k, l); } }, h('b', {}, `Page ${k + 1}`), ' \u270e ' + l.t)); }));
         if (!n) out.append(h('p', { class: 'hint' }, 'No matches. Handwriting is included once it has been read: see Settings and backup.'));
       } }); return [i, out];
@@ -569,7 +575,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       else { await Audio.start(note); toast('Recording. Keep the app open and the screen unlocked'); }
     } catch (e) { toast(e.name === 'NotAllowedError' ? 'Microphone access was declined' : `Could not record: ${e.message}`); }
   }
-  const onRec = () => { const on = !!Audio.recording(); recBtn.classList.toggle('rec', on); recBtn.title = on ? 'Stop recording' : 'Record audio'; recBtn.setAttribute('aria-label', recBtn.title); recBtn.replaceChildren(icon(on ? 'stop' : 'mic')); };
+  const onRec = () => { const on = !!Audio.recording(); recBtn.classList.toggle('rec', on); recBtn.title = on ? 'Stop recording' : 'Record audio'; recBtn.setAttribute('aria-label', recBtn.title); setKids(recBtn, icon(on ? 'stop' : 'mic')); };
   const time = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   function recordings() {
     dialog('Recordings', close => note.recordings.length ? note.recordings.map((r, i) => h('div', { class: 'layer' }, h('button', { class: 'name', onclick: () => { close(); playRec(r); } }, `${i + 1}. ${new Date(r.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (${time(r.dur)})`),
@@ -581,9 +587,9 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     sound = new window.Audio(URL.createObjectURL(new Blob([a.buf], { type: a.type }))); play = { r, now: r.start, end: r.start + r.dur * 1000 };
     const range = h('input', { type: 'range', min: 0, max: r.dur, step: 0.1, value: 0, 'aria-label': 'Playback position', oninput: () => { sound.currentTime = +range.value; } }), clock = h('span', {}, `0:00 / ${time(r.dur)}`);
     const pb = btn('pause', 'Play or pause', () => sound.paused ? sound.play() : sound.pause()), rate = h('button', { class: 'chip', onclick: () => { sound.playbackRate = sound.playbackRate === 1 ? 1.5 : sound.playbackRate === 1.5 ? 2 : 1; rate.textContent = sound.playbackRate + '×'; } }, '1×');
-    sound.onplay = () => pb.replaceChildren(icon('pause')); sound.onpause = () => pb.replaceChildren(icon('play')); sound.onerror = () => { toast('This browser cannot play that recording'); stopPlay(); };
+    sound.onplay = () => setKids(pb, icon('pause')); sound.onpause = () => setKids(pb, icon('play')); sound.onerror = () => { toast('This browser cannot play that recording'); stopPlay(); };
     sound.ontimeupdate = () => { if (!play) return; range.value = sound.currentTime; clock.textContent = `${time(sound.currentTime)} / ${time(r.dur)}`; play.now = r.start + sound.currentTime * 1000; repaintAll(); };
-    player.replaceChildren(pb, range, clock, rate, btn('close', 'Close player', stopPlay)); player.hidden = false; sound.play().catch(() => {});
+    setKids(player, pb, range, clock, rate, btn('close', 'Close player', stopPlay)); player.hidden = false; sound.play().catch(() => {});
   }
   function seekTo(z) { if (z >= play.r.start && z <= play.end) { sound.currentTime = Math.max(0, (z - play.r.start) / 1000 - 1); sound.play(); } }
   function stopPlay() { if (!sound) return; sound.onerror = null; sound.pause(); URL.revokeObjectURL(sound.src); sound = null; play = null; player.hidden = true; repaintAll(); }
@@ -623,7 +629,7 @@ export function choosePaper(title, cur = { tpl: 'lined', paper: 'white' }, all, 
     const v = { ...cur }, box = h('div', {}); let everywhere = false;
     const name = suggested && h('input', { placeholder: suggested, 'data-focus': true, 'aria-label': 'Title', enterKeyHint: 'done' });
     const finish = () => close(all ? { ...v, everywhere } : { ...v, title: name?.value.trim() || suggested });
-    const draw = () => box.replaceChildren(
+    const draw = () => setKids(box, 
       h('div', { class: 'papers' }, ['blank', 'lined', 'grid', 'dotted', 'cornell'].map(t => { const c = h('canvas'); c.width = 180; c.height = 233; const g = c.getContext('2d'); g.scale(180 / 612, 180 / 612); Ink.drawPaper(g, { w: 612, h: 792, tpl: t, paper: v.paper }); return h('button', { type: 'button', 'aria-pressed': v.tpl === t, onclick: () => { v.tpl = t; draw(); } }, c, t[0].toUpperCase() + t.slice(1)); })),
       h('div', { class: 'row' }, ['white', 'cream', 'dark'].map(t => h('button', { type: 'button', class: 'chip', 'aria-pressed': v.paper === t, onclick: () => { v.paper = t; draw(); } }, t[0].toUpperCase() + t.slice(1)))),
       h('div', { class: 'row end' }, all && h('label', {}, h('input', { type: 'checkbox', checked: everywhere, onchange: e => { everywhere = e.target.checked; } }), ' All pages'), h('button', { class: 'primary', type: 'button', onclick: finish }, all ? 'Apply' : 'Create')));

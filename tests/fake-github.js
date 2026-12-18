@@ -5,7 +5,7 @@ const sha = async (t, bytes) => { const p = new TextEncoder().encode(`${t} ${byt
 const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
 const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 export let db = JSON.parse(sessionStorage.getItem(K) || 'null') || { head: null, blobs: {}, trees: {}, commits: {}, private: true };
-export const save = () => sessionStorage.setItem(K, JSON.stringify(db));
+export const save = () => { try { sessionStorage.setItem(K, JSON.stringify(db)); } catch { /* too big to keep across reloads */ } };
 export const log = []; export const hooks = {};
 export async function blob(u) { const s = await sha('blob', u); db.blobs[s] = b64(u); return s; }
 export async function commit(tree, parents, message) { const t = await sha('tree', new TextEncoder().encode(JSON.stringify(tree))); db.trees[t] = tree; const c = await sha('commit', new TextEncoder().encode(t + parents + message + Math.random())); db.commits[c] = { tree: t, parents, message }; return c; }
