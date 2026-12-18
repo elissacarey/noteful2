@@ -45,11 +45,12 @@ export function dialog(title, build) {
     d.addEventListener('cancel', e => { e.preventDefault(); close(); });
     d.addEventListener('click', e => { if (e.target === d) close(); });
     document.body.append(d); d.showModal();
+    // Must happen inside the tap itself: iPadOS shows no keyboard for a later focus.
+    const first = d.querySelector('[data-focus]'); if (first) { first.focus(); first.select?.(); }
   });
 }
 export const ask = (title, value = '', label = 'Save') => dialog(title, close => {
-  const i = h('input', { value, autofocus: true, 'aria-label': title });
-  setTimeout(() => i.select(), 30);
+  const i = h('input', { value, 'data-focus': true, 'aria-label': title });
   return h('form', { onsubmit: e => { e.preventDefault(); if (i.value.trim()) close(i.value.trim()); } }, i, h('div', { class: 'row end' }, h('button', { class: 'primary' }, label)));
 });
 export const confirmBox = (title, text, label, danger) => dialog(title, close => [h('p', {}, text),

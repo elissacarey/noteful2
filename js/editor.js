@@ -5,6 +5,7 @@ import * as Sync from './sync.js';
 import * as Audio from './audio.js';
 import { uid, stamp } from './merge.js';
 import { importPdf, importImage, renderPdfPage } from './pdf.js';
+import { matchLines } from './search.js';
 import { h, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
 
 const GAP = 20, MAX_PX = 9e6, r2 = v => Math.round(v * 100) / 100;
@@ -16,7 +17,7 @@ const DEFAULTS = {
 const SIZES = { pen: [1, 1.8, 3, 5], pencil: [1, 1.4, 2.2, 3.5], hl: [8, 14, 22], tape: [14, 22, 34], text: [12, 16, 22, 32] };
 let clipboard = [];
 
-export async function openEditor(root, note, { pageId, onClose, exportNote, syncBadge }) {
+export async function openEditor(root, note, { pageId, spot, onClose, exportNote, syncBadge }) {
   const prefs = { ...structuredClone(DEFAULTS), ...(await Store.kv('tools', {})) };
   const savePrefs = () => Store.setKv('tools', prefs);
   let pages = await Store.notePages(note);
@@ -153,6 +154,12 @@ export async function openEditor(root, note, { pageId, onClose, exportNote, sync
   const onPage = i => lg.setTransform(view.z * dpr(), 0, 0, view.z * dpr(), (left(pages[i]) - view.x) * view.z * dpr(), (tops[i] - view.y) * view.z * dpr());
   const clearLive = () => { lg.setTransform(1, 0, 0, 1, 0, 0); lg.clearRect(0, 0, live.width, live.height); };
   function jump(i, y = 0) { if (i < 0) return; view.y = tops[i] - 10 + y; place(); }
+  /** Go to a line of handwriting and mark it briefly. */
+  function showSpot(i, b) {
+    if (i < 0) return; jump(i, Math.max(0, b.y - 120)); const p = pages[i], v = mounted.get(p.id); if (!v) return;
+    const pc = (n, of) => n / of * 100 + '%', m = h('div', { class: 'spot', style: { left: pc(b.x - 6, p.w), top: pc(b.y - 5, p.h), width: pc(b.w + 12, p.w), height: pc(b.h + 10, p.h) } });
+    v.el.append(m); setTimeout(() => m.remove(), 2600);
+  }
 
   // ---------- changes and undo ----------
   async function apply(op, record = true) {
@@ -546,11 +553,12 @@ export async function openEditor(root, note, { pageId, onClose, exportNote, sync
   }
   async function searchNote() {
     await dialog('Search in note', close => {
-      const out = h('div', { class: 'results' }), i = h('input', { type: 'search', placeholder: 'Typed and PDF text', 'aria-label': 'Search in note', oninput: () => {
+      const out = h('div', { class: 'results' }), i = h('input', { type: 'search', placeholder: 'Handwriting, typed and PDF text', 'aria-label': 'Search in note', 'data-focus': true, oninput: () => {
         const q = i.value.trim().toLowerCase(); out.replaceChildren(); if (!q) return; let n = 0;
         pages.forEach((p, k) => { for (const [text, y] of [[p.txt || '', 0], ...p.items.filter(x => x.t === 't').map(x => [x.text, x.y])]) { const at = text.toLowerCase().indexOf(q); if (at >= 0 && n++ < 100) out.append(h('button', { onclick: () => { close(); jump(k, Math.max(0, y - 60)); } }, h('b', {}, `Page ${k + 1}`), ' ' + text.slice(Math.max(0, at - 30), at + 70).replace(/\s+/g, ' '))); } });
-        if (!n) out.append(h('p', { class: 'hint' }, 'No matches. Handwriting is not searchable.'));
-      } }); setTimeout(() => i.focus(), 30); return [i, out];
+        pages.forEach((p, k) => matchLines(p.hw?.lines || [], q).forEach(l => { if (n++ < 100) out.append(h('button', { onclick: () => { close(); showSpot(k, l); } }, h('b', {}, `Page ${k + 1}`), ' \u270e ' + l.t)); }));
+        if (!n) out.append(h('p', { class: 'hint' }, 'No matches. Handwriting is included once it has been read: see Settings and backup.'));
+      } }); return [i, out];
     });
   }
 
@@ -599,7 +607,7 @@ export async function openEditor(root, note, { pageId, onClose, exportNote, sync
     Sync.setOpenNote(null); onClose();
   }
   measure(); updateBar(); onRec(); ro.observe(port); resize();
-  if (pageId) jump(pages.findIndex(p => p.id === pageId));
+  if (pageId) { const i = pages.findIndex(p => p.id === pageId); spot ? showSpot(i, spot) : jump(i); }
   return { close };
 }
 
@@ -610,13 +618,15 @@ export async function drawThumb(c, p, note) {
   await Ink.loadImages(p.items); g.setTransform(s, 0, 0, s, 0, 0); Ink.drawItems(g, p.items, note.layers);
 }
 
-export function choosePaper(title, cur = { tpl: 'lined', paper: 'white' }, all) {
+export function choosePaper(title, cur = { tpl: 'lined', paper: 'white' }, all, suggested) {
   return dialog(title, close => {
     const v = { ...cur }, box = h('div', {}); let everywhere = false;
+    const name = suggested && h('input', { placeholder: suggested, 'data-focus': true, 'aria-label': 'Title', enterKeyHint: 'done' });
+    const finish = () => close(all ? { ...v, everywhere } : { ...v, title: name?.value.trim() || suggested });
     const draw = () => box.replaceChildren(
-      h('div', { class: 'papers' }, ['blank', 'lined', 'grid', 'dotted', 'cornell'].map(t => { const c = h('canvas'); c.width = 180; c.height = 233; const g = c.getContext('2d'); g.scale(180 / 612, 180 / 612); Ink.drawPaper(g, { w: 612, h: 792, tpl: t, paper: v.paper }); return h('button', { 'aria-pressed': v.tpl === t, onclick: () => { v.tpl = t; draw(); } }, c, t[0].toUpperCase() + t.slice(1)); })),
-      h('div', { class: 'row' }, ['white', 'cream', 'dark'].map(t => h('button', { class: 'chip', 'aria-pressed': v.paper === t, onclick: () => { v.paper = t; draw(); } }, t[0].toUpperCase() + t.slice(1)))),
-      h('div', { class: 'row end' }, all && h('label', {}, h('input', { type: 'checkbox', checked: everywhere, onchange: e => { everywhere = e.target.checked; } }), ' All pages'), h('button', { class: 'primary', onclick: () => close(all ? { ...v, everywhere } : v) }, all ? 'Apply' : 'Create')));
-    draw(); return box;
+      h('div', { class: 'papers' }, ['blank', 'lined', 'grid', 'dotted', 'cornell'].map(t => { const c = h('canvas'); c.width = 180; c.height = 233; const g = c.getContext('2d'); g.scale(180 / 612, 180 / 612); Ink.drawPaper(g, { w: 612, h: 792, tpl: t, paper: v.paper }); return h('button', { type: 'button', 'aria-pressed': v.tpl === t, onclick: () => { v.tpl = t; draw(); } }, c, t[0].toUpperCase() + t.slice(1)); })),
+      h('div', { class: 'row' }, ['white', 'cream', 'dark'].map(t => h('button', { type: 'button', class: 'chip', 'aria-pressed': v.paper === t, onclick: () => { v.paper = t; draw(); } }, t[0].toUpperCase() + t.slice(1)))),
+      h('div', { class: 'row end' }, all && h('label', {}, h('input', { type: 'checkbox', checked: everywhere, onchange: e => { everywhere = e.target.checked; } }), ' All pages'), h('button', { class: 'primary', type: 'button', onclick: finish }, all ? 'Apply' : 'Create')));
+    draw(); return name ? h('form', { onsubmit: e => { e.preventDefault(); finish(); } }, h('label', { class: 'field' }, 'Title', name), box) : box;
   });
 }

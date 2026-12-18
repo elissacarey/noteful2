@@ -24,8 +24,12 @@ _Trash/                       PDFs of notes in the trash
 - Each sync is a normal commit. The branch is never force-pushed, so older versions stay in the history.
 - To recover on a new device, connect it to the same repository. Without the app, download the repository as a ZIP and open the PDFs.
 
+## Handwriting search
+
+Optional, and turned on per device in **Settings and backup**. A handwriting model (about 79 MB, downloaded once) reads each line on the device itself. The recognised words are saved with the note, so they sync to your private repository and other devices can search them too. It works best with English and will misread some words, so search tolerates small mistakes.
+
 ## Development
 
 Plain JavaScript modules with no build step: serve the folder with any static server. Change `VERSION` in `sw.js` with each release. `tests/fake-github.js` simulates GitHub for local sync testing.
 
-PDF support uses [pdf.js](https://github.com/mozilla/pdf.js) 4.10.38 and [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1, stored in `vendor/` with their licenses.
+PDF support uses [pdf.js](https://github.com/mozilla/pdf.js) 4.10.38 and [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1, stored in `vendor/` with their licenses. Handwriting uses [TrOCR small](https://huggingface.co/Xenova/trocr-small-handwritten) and [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) 1.31.1, in `vendor/ocr/`.

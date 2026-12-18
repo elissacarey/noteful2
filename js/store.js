@@ -139,7 +139,8 @@ export function inFolder(id, root) {
 // ---------- pages ----------
 function putText(store, p) {
   const text = [p.txt, ...p.items.filter(i => i.t === 't').map(i => i.text)].filter(Boolean).join('\n');
-  if (text) store.put({ id: p.id, note: p.note, text }); else store.delete(p.id);
+  const hw = p.hw?.lines?.filter(l => l.t) || [];
+  if (text || hw.length) store.put({ id: p.id, note: p.note, text, hw }); else store.delete(p.id);
 }
 /** Always returns the same object for a page, so edits and merges never diverge. */
 export async function getPage(id) {

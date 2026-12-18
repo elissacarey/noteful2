@@ -2,13 +2,15 @@
 import * as Store from './store.js';
 import * as Sync from './sync.js';
 import * as Audio from './audio.js';
+import * as Hand from './handwriting.js';
+import { matchLines } from './search.js';
 import { uid } from './merge.js';
 import { importPdf, importImage, buildPdf } from './pdf.js';
 import { openEditor, choosePaper, drawThumb } from './editor.js';
 import { h, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
 
 const root = document.querySelector('#app');
-let where = { kind: 'folder', id: null }, sort = 'updated', query = '', editor = null, expanded = new Set(), drawJob = 0;
+let where = { kind: 'folder', id: null }, sort = 'updated', query = '', editor = null, expanded = new Set(), drawJob = 0, paper = { tpl: 'lined', paper: 'white' };
 const live = () => [...Store.notes.values()].filter(n => !n.deleted);
 const modified = n => Math.max(n.touched, ...Object.values(n.f));
 
@@ -79,13 +81,13 @@ async function library() {
   async function fill() {
     const mine = job, q = query.trim().toLowerCase(); let list = visibleNotes(); const found = new Map();
     if (q) {
-      for (const t of await Store.all('text')) { const i = t.text.toLowerCase().indexOf(q); if (i >= 0 && !found.has(t.note)) found.set(t.note, { page: t.id, text: t.text.slice(Math.max(0, i - 25), i + 60).replace(/\s+/g, ' ') }); }
+      for (const t of await Store.all('text')) { const l = !found.has(t.note) && matchLines(t.hw || [], q)[0]; if (l) found.set(t.note, { page: t.id, spot: l, text: '\u270e ' + l.t }); const i = t.text.toLowerCase().indexOf(q); if (i >= 0 && (!found.has(t.note) || found.get(t.note).spot)) found.set(t.note, { page: t.id, text: t.text.slice(Math.max(0, i - 25), i + 60).replace(/\s+/g, ' ') }); }
       list = list.filter(n => found.has(n.id) || n.title.toLowerCase().includes(q) || n.tags.some(t => t.toLowerCase().includes(q)));
     }
     if (mine !== drawJob) return;
     const subs = where.kind === 'folder' ? q ? [...Store.folders.values()].filter(f => !f.deleted && f.name.toLowerCase().includes(q)) : Store.childFolders(where.id) : [];
     grid.replaceChildren(...subs.map(folderCard), ...list.map(n => noteCard(n, found.get(n.id))));
-    if (!subs.length && !list.length) grid.append(h('div', { class: 'empty' }, h('b', {}, q ? 'No matches' : where.kind === 'trash' ? 'Trash is empty' : 'Nothing here yet'), h('p', {}, q ? 'Search covers titles, tags, typed text and PDF text. Handwriting is not searchable.' : where.kind === 'trash' ? '' : 'Create a note or import a PDF to start.')));
+    if (!subs.length && !list.length) grid.append(h('div', { class: 'empty' }, h('b', {}, q ? 'No matches' : where.kind === 'trash' ? 'Trash is empty' : 'Nothing here yet'), h('p', {}, q ? Hand.state.on ? 'Newly written pages become searchable a little after you stop writing.' : 'Handwriting is not included yet. Turn on handwriting search in Settings and backup.' : where.kind === 'trash' ? '' : 'Create a note or import a PDF to start.')));
   }
 }
 function folderCard(f) {
@@ -95,7 +97,7 @@ function folderCard(f) {
 }
 const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); e.target.load(); } }), { rootMargin: '300px' });
 function noteCard(n, hit) {
-  const img = h('img', { alt: '' }), open = () => n.trashed ? toast('Restore this note to open it') : edit(n, hit?.page);
+  const img = h('img', { alt: '' }), open = () => n.trashed ? toast('Restore this note to open it') : edit(n, hit?.page, hit?.spot);
   img.load = async () => {
     try {
       let t = await Store.get('thumbs', n.id);
@@ -115,8 +117,10 @@ function noteCard(n, hit) {
 // ---------- library actions ----------
 const target = () => where.kind === 'folder' ? where.id : null;
 async function newNote() {
-  const v = await choosePaper('New note', await Store.kv('paper', { tpl: 'lined', paper: 'white' })); if (!v) return; Store.setKv('paper', v);
-  const n = await Store.createNote({ title: `Note ${new Date().toLocaleDateString([], { month: 'short', day: 'numeric' })}`, folder: target(), pages: [Store.newPage(v)], tags: where.kind === 'tag' ? [where.id] : [] });
+  // No waiting before the dialog opens, or the keyboard would not come up on iPad.
+  const r = await choosePaper('New note', paper, false, `Note ${new Date().toLocaleDateString([], { month: 'short', day: 'numeric' })}`); if (!r) return;
+  const { title, ...v } = r; paper = v; Store.setKv('paper', v);
+  const n = await Store.createNote({ title, folder: target(), pages: [Store.newPage(v)], tags: where.kind === 'tag' ? [where.id] : [] });
   edit(n);
 }
 async function newFolder(parent) { const name = await ask('New folder', '', 'Create'); if (!name) return; if (parent) expanded.add(parent); await Store.saveFolder({ id: uid(), name, parent, color: '#5b8def', deleted: false }); }
@@ -146,7 +150,7 @@ function noteMenu(a, n) {
   if (n.trashed) return menu(a, [['undo', 'Restore', () => Store.setNote(n, { trashed: 0 })], ['trash', 'Delete forever', async () => { if (await confirmBox(`Delete "${n.title}" forever?`, 'It leaves every device. If it was synced, older copies stay in the GitHub history.', 'Delete', true)) Store.purgeNote(n); }, 'danger']]);
   menu(a, [['star', n.fav ? 'Remove favorite' : 'Favorite', () => Store.setNote(n, { fav: !n.fav })], ['text', 'Rename', async () => { const v = await ask('Rename note', n.title); if (v) Store.setNote(n, { title: v }); }],
     ['folder', 'Move', async () => { const p = await chooseFolder(`Move "${n.title}"`); if (p !== undefined) Store.setNote(n, { folder: p }); }],
-    ['tag', 'Tags', () => dialog('Tags', close => { const i = h('input', { value: n.tags.join(', '), placeholder: 'biology, exam', 'aria-label': 'Tags, separated by commas' }); return h('form', { onsubmit: e => { e.preventDefault(); Store.setNote(n, { tags: [...new Set(i.value.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean))] }); close(); } }, h('p', { class: 'hint' }, 'Separate tags with commas.'), i, h('div', { class: 'row end' }, h('button', { class: 'primary' }, 'Save'))); })],
+    ['tag', 'Tags', () => dialog('Tags', close => { const i = h('input', { value: n.tags.join(', '), placeholder: 'biology, exam', 'data-focus': true, 'aria-label': 'Tags, separated by commas' }); return h('form', { onsubmit: e => { e.preventDefault(); Store.setNote(n, { tags: [...new Set(i.value.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean))] }); close(); } }, h('p', { class: 'hint' }, 'Separate tags with commas.'), i, h('div', { class: 'row end' }, h('button', { class: 'primary' }, 'Save'))); })],
     ['copy', 'Duplicate', () => Store.duplicateNote(n)], ['share', 'Export PDF', () => exportNote(n)],
     ['trash', 'Move to Trash', async () => { await Store.setNote(n, { trashed: Date.now() }); toast('Moved to Trash', { label: 'Undo', run: () => Store.setNote(n, { trashed: 0 }) }); }, 'danger']]);
 }
@@ -163,9 +167,9 @@ async function exportNote(n) {
   await dialog('PDF ready', close => [h('p', {}, `${file.name} (${(file.size / 1e6).toFixed(1)} MB)`), h('div', { class: 'row end' }, navigator.canShare?.({ files: [file] }) ? h('button', { class: 'primary', onclick: () => navigator.share({ files: [file] }).then(() => close(), () => {}) }, 'Share') : '', h('a', { class: 'button', href: url, download: file.name }, 'Download'))]);
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
-async function edit(n, pageId) {
+async function edit(n, pageId, spot) {
   if (editor) return; editor = true; document.body.classList.remove('nav-open');
-  try { editor = await openEditor(root, n, { pageId, exportNote, syncBadge, onClose: () => { editor = null; library(); } }); }
+  try { editor = await openEditor(root, n, { pageId, spot, exportNote, syncBadge, onClose: () => { editor = null; library(); } }); }
   catch (e) { console.error(e); editor = null; toast(`Could not open the note: ${e.message}`); library(); }
 }
 
@@ -188,11 +192,20 @@ function settings() {
         box.replaceChildren(h('h3', {}, 'Back up to GitHub'), h('p', {}, 'Until you connect, notes exist only on this device.'), h('ol', {}, h('li', {}, link('https://github.com/new?name=noteful-data&visibility=private', 'Create a private repository'), ' named noteful-data.'), h('li', {}, link('https://github.com/settings/personal-access-tokens/new', 'Create a fine-grained token'), '. Choose Only select repositories, pick noteful-data, and set Contents to Read and write.'), h('li', {}, 'Paste the token here. It is stored only on this device.')),
           h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; go.disabled = true; go.textContent = 'Connecting…'; try { await Sync.connect(owner.value, repo.value, token.value); draw(); library(); } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = 'Connect and sync'; } } }, h('label', {}, 'GitHub username', owner), h('label', {}, 'Repository', repo), h('label', {}, 'Token', token), err, h('div', { class: 'row end' }, go)));
       }
-      box.append(h('h3', {}, 'This device'), h('label', {}, 'Name shown in the sync history', name), h('p', { class: 'hint' }, matchMedia('(display-mode: standalone)').matches ? 'Installed on this device.' : 'On iPad: tap Share, then Add to Home Screen. Safari may clear notes kept in a normal tab, so install before taking real notes.'));
+      box.append(h('h3', {}, 'Handwriting search'), handwritingBox(), h('h3', {}, 'This device'), h('label', {}, 'Name shown in the sync history', name), h('p', { class: 'hint' }, matchMedia('(display-mode: standalone)').matches ? 'Installed on this device.' : 'On iPad: tap Share, then Add to Home Screen. Safari may clear notes kept in a normal tab, so install before taking real notes.'));
     };
     const on = () => { if (!box.isConnected) return Store.events.removeEventListener('sync', on); if (Sync.config()) draw(); };
     draw(); setTimeout(() => Store.events.addEventListener('sync', on)); return box;
   });
+}
+
+function handwritingBox() {
+  const el = h('div', {}), draw = () => {
+    if (el.was && !el.isConnected) return Store.events.removeEventListener('handwriting', draw); if (el.isConnected) el.was = true;
+    const s = Hand.state, text = s.phase === 'loading' ? `Getting the handwriting reader ready: ${Math.round(s.progress * 100)}%` : s.phase === 'reading' ? `Reading your handwriting: ${s.left} note${s.left === 1 ? '' : 's'} to go` : s.phase === 'ready' ? 'On. New writing is read a few seconds after you stop.' : 'Finds words you wrote by hand. They are read on this device and never sent to a recognition service. Works best with English.';
+    el.replaceChildren(h('p', {}, text), s.error ? h('p', { class: 'bad' }, s.error) : '', s.on && s.phase !== 'error' ? h('button', { onclick: () => Hand.turnOff() }, 'Turn off') : h('button', { class: 'primary', onclick: () => Hand.turnOn() }, s.phase === 'error' ? 'Try again' : `Turn on (downloads ${Hand.SIZE_MB} MB once)`));
+  };
+  Store.events.addEventListener('handwriting', draw); draw(); setTimeout(draw); return el;
 }
 
 // ---------- start ----------
@@ -202,11 +215,11 @@ async function start() {
     const got = await new Promise(ok => navigator.locks.request('noteful2', { ifAvailable: true }, l => { ok(!!l); return l ? new Promise(() => {}) : null; }));
     if (!got) { root.replaceChildren(h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 is open in another tab'), h('p', {}, 'Close the other one, then reload here.'), h('button', { class: 'primary', onclick: () => location.reload() }, 'Reload'))); return; }
   }
-  await Store.open(); sort = await Store.kv('sort', 'updated'); navigator.storage?.persist?.().catch(() => {});
+  await Store.open(); sort = await Store.kv('sort', 'updated'); paper = await Store.kv('paper', paper); navigator.storage?.persist?.().catch(() => {});
   let warned = 0; Store.events.addEventListener('save-error', e => { console.error(e.detail); if (Date.now() - warned > 5000) { warned = Date.now(); toast('Could not save! The device may be out of storage. Export this note before closing it.'); } });
   let t; const refresh = () => { if (!editor) { clearTimeout(t); t = setTimeout(() => { if (!editor && !document.querySelector('.menu')) library(); }, 60); } };
   Store.events.addEventListener('change', refresh); Store.events.addEventListener('remote-change', refresh);
-  await Audio.salvage().catch(console.error); await library(); await Sync.init(); Store.emit('sync');
+  await Audio.salvage().catch(console.error); await library(); await Sync.init(); Store.emit('sync'); await Hand.init();
   if ('serviceWorker' in navigator && location.protocol === 'https:') offline().catch(e => { console.error('Offline setup failed:', e); toast('Could not set up offline use. The app will try again next time it opens'); });
 }
 async function offline() {

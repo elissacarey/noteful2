@@ -61,7 +61,11 @@ export function mergePage(a, b) {
   for (const [id, it] of items) {
     if (dead[id] >= it.u) items.delete(id); else delete dead[id];
   }
-  return { ...win, dead, items: [...items.values()].sort(byZ) };
+  const out = { ...win, dead, items: [...items.values()].sort(byZ) };
+  // Recognised handwriting is derived data: keep the latest reading.
+  const x = a.hw, y = b.hw, hw = !x || (y && (y.at > x.at || (y.at === x.at && canon(y) > canon(x)))) ? y : x;
+  if (hw) out.hw = hw;
+  return out;
 }
 
 export const mergeFolder = (a, b) => (!a || b.u > a.u ? b : a);
