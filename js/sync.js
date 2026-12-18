@@ -138,9 +138,17 @@ async function remoteHead() {
     return made.commit.sha;
   }
 }
+let checked = 0;
+/** Notes must never reach a public repository, even if its visibility changes later. */
+async function requirePrivate() {
+  if ((await api(repo())).private !== true) throw new Error('Your notes repository is public! Syncing has stopped. Make it private on GitHub to continue');
+  checked = Date.now();
+}
 async function cycle(force) {
+  if (Date.now() - checked > 3600000) await requirePrivate();
   const tip = await remoteHead();
   if (tip === head && !Store.dirty.size && !pdfDue(force).length) return;
+  await requirePrivate(); // again right before anything is sent
   const commit = await api(`${repo()}/git/commits/${tip}`);
   const tree = await api(`${repo()}/git/trees/${commit.tree.sha}?recursive=1`);
   if (tree.truncated) throw new Error('This repository has too many files to sync safely');
