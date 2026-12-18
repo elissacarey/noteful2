@@ -23,7 +23,7 @@ function syncBadge() {
     if (b.isConnected) b.was = true;
     const s = Sync.state, n = Store.dirty.size, p = Sync.config() ? Sync.pendingPdfs() : 0;
     const [cls, text] = s.phase === 'off' ? ['warn', 'Not backed up'] : s.phase === 'error' ? ['bad', 'Sync problem'] : !navigator.onLine ? ['warn', n || p ? 'Offline, not backed up' : 'Offline']
-      : s.phase === 'syncing' ? ['', n > 40 ? `Backing up, ${n} left` : 'Syncing…'] : s.problems.length ? ['bad', 'Partly backed up'] : n ? ['warn', 'Waiting to sync'] : p ? ['', `Synced, ${p} PDF${p > 1 ? 's' : ''} pending`] : ['ok', 'Backed up'];
+      : s.phase === 'syncing' ? ['', s.get > 40 ? `Downloading, ${s.get} left` : n > 40 ? `Backing up, ${n} left` : 'Syncing…'] : s.problems.length ? ['bad', 'Partly backed up'] : n ? ['warn', 'Waiting to sync'] : p ? ['', `Synced, ${p} PDF${p > 1 ? 's' : ''} pending`] : ['ok', 'Backed up'];
     b.className = 'sync ' + cls; setKids(b, icon('cloud', 18), h('span', {}, text)); b.title = s.error || s.problems[0] || text; b.setAttribute('aria-label', text);
   };
   Store.events.addEventListener('sync', draw); Store.events.addEventListener('change', draw); draw();

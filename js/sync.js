@@ -101,7 +101,7 @@ async function run(force) {
   if (running) { await running; if (!force) return; }
   if (!navigator.onLine) return set({});
   running = (async () => {
-    set({ phase: 'syncing' });
+    set({ phase: 'syncing', get: 0 });
     try {
       state.problems = []; failed.clear();
       for (let i = 0; ; i++) {
@@ -166,15 +166,23 @@ async function cycle(force) {
 async function pull(remote) {
   const changed = [...remote].filter(([p, sha]) => p.startsWith(ROOT) && p.endsWith('.json') && p !== INDEX && base[p] !== sha);
   const rank = p => p.startsWith(ROOT + 'folders/') ? 0 : p.endsWith('/note.json') ? 1 : 2;
+  // A first download can be thousands of files, so progress is kept as it goes.
+  let left = changed.length, done = 0;
+  const step = async () => {
+    set({ get: --left }); if (++done % 100) return;
+    await saveState(); Store.evictPages(openNote); if (done % 500 === 0) Store.emit('remote-change');
+  };
   for (const level of [0, 1, 2]) await pool(changed.filter(([p]) => rank(p) === level), 6, async ([path, sha]) => {
     const text = dec.decode(await api(`${repo()}/git/blobs/${sha}`, { raw: true }));
     if (await mergeIn(level, path, JSON.parse(text), text) !== 'later') base[path] = sha;
+    await step();
   });
   // Files used by notes but missing here, such as images, recordings and original PDFs.
   const have = new Set(await Store.keys('assets'));
   const want = new Set([...Store.notes.values()].flatMap(n => n.assets || []).filter(a => !have.has(a) && remote.has(ROOT + 'assets/' + a)));
-  await pool(want, 3, async a => Store.putAssetLocal(a, await api(`${repo()}/git/blobs/${remote.get(ROOT + 'assets/' + a)}`, { raw: true })));
-  if (changed.length || want.size) Store.emit('remote-change');
+  left = want.size;
+  await pool(want, 3, async a => { await Store.putAssetLocal(a, await api(`${repo()}/git/blobs/${remote.get(ROOT + 'assets/' + a)}`, { raw: true })); await step(); });
+  if (changed.length || want.size) { await saveState(); Store.evictPages(openNote); Store.emit('remote-change'); }
 }
 async function mergeIn(level, path, theirs, text) {
   if (level === 0) {
