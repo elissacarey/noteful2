@@ -297,7 +297,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       if (!g.edge) {
         if (!g.hold || Math.hypot(pt[0] - g.hold[0], pt[1] - g.hold[1]) > 4) { g.hold = pt; clearTimeout(g.timer); g.timer = setTimeout(() => snap(g), 550); }
         // A scribble only needs a short rest, and the tip may drift a little.
-        if (!g.rest || Math.hypot(pt[0] - g.rest[0], pt[1] - g.rest[1]) > 9) { g.rest = pt; clearTimeout(g.restTimer); g.restTimer = setTimeout(() => wipe(g), 400); }
+        if (!g.rest || Math.hypot(pt[0] - g.rest[0], pt[1] - g.rest[1]) > 9) { g.rest = pt; clearTimeout(g.restTimer); g.restTimer = setTimeout(() => wipe(g), 250); }
       }
     } else if (g.tool === 'eraser') erase(pt);
     else if (g.poly) g.poly.push(toPage(g.i, ...pt));
