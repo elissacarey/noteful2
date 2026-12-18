@@ -207,10 +207,11 @@ async function start() {
   let t; const refresh = () => { if (!editor) { clearTimeout(t); t = setTimeout(() => { if (!editor && !document.querySelector('.menu')) library(); }, 60); } };
   Store.events.addEventListener('change', refresh); Store.events.addEventListener('remote-change', refresh);
   await Audio.salvage().catch(console.error); await library(); await Sync.init(); Store.emit('sync');
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') offline().catch(e => { console.error('Offline setup failed:', e); toast('Could not set up offline use. The app will try again next time it opens'); });
+}
+async function offline() {
     const reg = await navigator.serviceWorker.register('./sw.js'), offer = w => toast('An update is ready', { label: 'Reload', run: () => { w.postMessage('activate'); navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); } });
     if (reg.waiting) offer(reg.waiting);
     reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); }); });
-  }
 }
 start().catch(e => { console.error(e); root.replaceChildren(h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 could not start'), h('p', {}, e.message), h('button', { onclick: () => location.reload() }, 'Try again'))); });
