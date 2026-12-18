@@ -1,2 +1,31 @@
-# noteful2
+# Noteful2
 
+A handwritten notes app for iPad and Apple Pencil that runs in the browser, works offline, and backs up to a private GitHub repository as both editable data and readable PDFs.
+
+## Set up
+
+1. Open the GitHub Pages site in Safari on the iPad. Tap **Share**, then **Add to Home Screen**, and use it from there.
+2. Create a **private** repository named `noteful-data`.
+3. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) limited to that repository, with **Contents: Read and write**.
+4. In the app, open **Settings and backup** and paste the token.
+
+The token is stored on the device. Other GitHub Pages sites under the same account share the same web origin and could technically read it.
+
+## Backup layout
+
+```
+Biology/Cells/Lecture 1.pdf   readable copy of each note, in your folders
+_Trash/                       PDFs of notes in the trash
+.noteful/                     editable ink, text, audio and original files
+```
+
+- Edits save on the device at once and sync shortly after you pause, at most every 25 seconds.
+- A note's PDF updates when you close it, and about every 10 minutes while it stays open.
+- Each sync is a normal commit. The branch is never force-pushed, so older versions stay in the history.
+- To recover on a new device, connect it to the same repository. Without the app, download the repository as a ZIP and open the PDFs.
+
+## Development
+
+Plain JavaScript modules with no build step: serve the folder with any static server. Change `VERSION` in `sw.js` with each release. `tests/fake-github.js` simulates GitHub for local sync testing.
+
+PDF support uses [pdf.js](https://github.com/mozilla/pdf.js) 4.10.38 and [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1, stored in `vendor/` with their licenses.
