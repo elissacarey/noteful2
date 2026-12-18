@@ -30,7 +30,7 @@ In Noteful, export your notes as an archive. In this app, open a folder (or stay
 
 ## Scribble to delete
 
-With the pen, scribble back and forth over writing, then hold still for about half a second without lifting. The writing under the scribble disappears. Undo brings it back.
+With the pen or pencil, scribble back and forth over writing (at least four strokes, in any direction; six for a single letter), then rest the tip for about half a second before lifting. The writing under the scribble disappears. Undo brings it back. The highlighter never deletes.
 
 ## Handwriting search
 

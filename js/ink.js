@@ -264,31 +264,42 @@ function hull(pts) {
   const half = list => { const out = []; for (const p of list) { while (out.length > 1 && turn(out.at(-2), out.at(-1), p) <= 0) out.pop(); out.push(p); } out.pop(); return out; };
   return [...half(ps), ...half(ps.reverse())];
 }
-/** If a stroke is a back-and-forth scribble, return the outline of the area it covers. */
+/** If a stroke is a back-and-forth scribble, return the path it took and the outline of the area it covers. */
 export function scribble(flat) {
   const pts = []; for (let i = 0; i < flat.length; i += 3) pts.push([flat[i], flat[i + 1]]);
   if (pts.length < 12) return null;
   let len = 0; for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  // Real scratches are uneven, so short sweeps count too. Marks the size of a letter must be clearer, or an m or a w would pass.
+  const b = bounds({ t: 's', p: flat, w: 0 }), word = Math.max(b.w, b.h) >= 36, [least, part, ratio] = word ? [4, 0.25, 2.5] : [6, 0.4, 3.5];
   for (let a = 0; a < 8; a++) { // look for repeated sweeps in any direction
     const c = Math.cos(a * Math.PI / 8), s = Math.sin(a * Math.PI / 8), v = pts.map(([x, y]) => x * c + y * s), lo = Math.min(...v), hi = Math.max(...v), size = hi - lo;
-    if (size < 12 || len < size * 3.5) continue;
+    if (size < 12 || len < size * ratio) continue;
+    const turn = size * part;
     let sweeps = 0, dir = 0, peak = v[0];
     for (const x of v) {
-      if (dir >= 0 && x > peak || dir <= 0 && x < peak) { if (!dir && Math.abs(x - v[0]) > size * 0.4) { dir = Math.sign(x - v[0]); sweeps++; } if (dir || !sweeps) peak = dir ? x : peak; }
-      else if (dir && Math.abs(x - peak) > size * 0.4) { dir = -dir; peak = x; sweeps++; }
+      if (dir >= 0 && x > peak || dir <= 0 && x < peak) { if (!dir && Math.abs(x - v[0]) > turn) { dir = Math.sign(x - v[0]); sweeps++; } if (dir || !sweeps) peak = dir ? x : peak; }
+      else if (dir && Math.abs(x - peak) > turn) { dir = -dir; peak = x; sweeps++; }
     }
-    if (sweeps >= 5) return hull(pts);
+    if (sweeps >= least) return { path: pts, hull: hull(pts) };
   }
   return null;
 }
-/** Writing and typed text that lies mostly inside an area. Pictures and tape are left alone. */
-export function covered(items, area) {
-  if (area.length < 3) return [];
+const NEAR = 7; // a flat scratch through a word also counts for the parts of letters just above and below it
+/** Writing and typed text that a scribble goes over. Pictures and tape are left alone. */
+export function covered(items, { path, hull }) {
+  const xs = path.map(p => p[0]), ys = path.map(p => p[1]), x0 = Math.min(...xs) - NEAR, x1 = Math.max(...xs) + NEAR, y0 = Math.min(...ys) - NEAR, y1 = Math.max(...ys) + NEAR;
+  const hit = (x, y) => {
+    if (x < x0 || x > x1 || y < y0 || y > y1) return false;
+    if (hull.length > 2 && inside(hull, x, y)) return true;
+    for (let i = 1; i < path.length; i++) if (segDist(x, y, ...path[i - 1], ...path[i]) <= NEAR) return true;
+    return false;
+  };
   return items.filter(it => {
     if (it.t === 'i' || it.tool === 'tape') return false;
-    let n = 0, all = 0; const test = (x, y) => { all++; if (inside(area, x, y)) n++; };
+    const b = bounds(it); if (b.x > x1 || b.x + b.w < x0 || b.y > y1 || b.y + b.h < y0) return false;
+    let n = 0, all = 0; const test = (x, y) => { all++; if (hit(x, y)) n++; };
     if (it.t === 's') for (let i = 0; i < it.p.length; i += 3) test(it.p[i], it.p[i + 1]);
-    else { const b = bounds(it); for (let i = 0; i <= 8; i++) for (let j = 0; j <= 2; j++) test(b.x + b.w * i / 8, b.y + b.h * (j + 1) / 4); }
+    else for (let i = 0; i <= 8; i++) for (let j = 0; j <= 2; j++) test(b.x + b.w * i / 8, b.y + b.h * (j + 1) / 4);
     return n / all >= 0.5;
   });
 }

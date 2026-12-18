@@ -296,14 +296,23 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       s.push(r2(x), r2(y), r2(n ? s[n - 1] * 0.6 + f * 0.4 : f * 0.8));
       if (!g.edge) {
         if (!g.hold || Math.hypot(pt[0] - g.hold[0], pt[1] - g.hold[1]) > 4) { g.hold = pt; clearTimeout(g.timer); g.timer = setTimeout(() => snap(g), 550); }
+        // A scribble only needs a short rest, and the tip may drift a little.
+        if (!g.rest || Math.hypot(pt[0] - g.rest[0], pt[1] - g.rest[1]) > 9) { g.rest = pt; clearTimeout(g.restTimer); g.restTimer = setTimeout(() => wipe(g), 400); }
       }
     } else if (g.tool === 'eraser') erase(pt);
     else if (g.poly) g.poly.push(toPage(g.i, ...pt));
   }
+  function scratched(g) { // what a scribble goes over, if this stroke is one
+    if (g.tool === 'hl' || g.edge) return [];
+    const s = Ink.scribble(g.s.p); return s ? Ink.covered(visible(g.p), s) : [];
+  }
+  function wipe(g) {
+    if (gesture !== g || g.snapped || g.wiped) return;
+    const under = scratched(g); if (!under.length) return;
+    g.wiped = true; g.s.p = []; g.drawn = 0; clearLive(); apply({ pid: g.p.id, remove: under, add: [] });
+  }
   function snap(g) {
-    if (gesture !== g) return;
-    const area = Ink.scribble(g.s.p), under = area ? Ink.covered(visible(g.p), area) : [];
-    if (under.length) { g.wiped = true; g.s.p = []; g.drawn = 0; clearLive(); return apply({ pid: g.p.id, remove: under, add: [] }); }
+    if (gesture !== g || g.wiped) return;
     if (!prefs.snap || g.tool === 'pencil') return;
     const p = Ink.recognise(g.s.p); if (!p) return;
     g.snapped = true; g.s = { ...g.s, p, sh: 1 }; frame();
@@ -334,15 +343,18 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function dashed(path) { lg.strokeStyle = '#2f6fed'; lg.lineWidth = 1.5 / view.z; lg.setLineDash([6 / view.z, 4 / view.z]); lg.beginPath(); path(); lg.stroke(); lg.setLineDash([]); }
   const endLive = () => { live.style.opacity = 1; drawOverlay(); };
   function cancel() {
-    const g = gesture; gesture = null; if (!g) return; clearTimeout(g.timer);
+    const g = gesture; gesture = null; if (!g) return; clearTimeout(g.timer); clearTimeout(g.restTimer);
     if (g.made) { g.p.items = [...g.p.items.filter(i => !g.made.has(i.id)), ...g.gone.values()]; repaint(g.p.id); }
     if (g.sel) { sel.f = { x: 0, y: 0, s: 1 }; } endLive();
   }
   function finish() {
-    const g = gesture; gesture = null; clearTimeout(g.timer); const moved = Math.hypot(...['x', 'y'].map((k, i) => toPage(g.i, ...g.start)[i] - (g.poly || [[g.x, g.y]]).at(-1)[i]));
+    const g = gesture; gesture = null; clearTimeout(g.timer); clearTimeout(g.restTimer); const moved = Math.hypot(...['x', 'y'].map((k, i) => toPage(g.i, ...g.start)[i] - (g.poly || [[g.x, g.y]]).at(-1)[i]));
     if (g.sel) return endSelection();
     if (g.s) {
       if (g.tool === 'tape' && Math.hypot(g.s.p[3] - g.s.p[0], g.s.p[4] - g.s.p[1]) < 5) { endLive(); return tap(g.start); }
+      if (g.s.p.length && !g.snapped && (prefs.scratchTips || 0) < 3 && scratched(g).length) { // lifted too soon to delete
+        prefs.scratchTips = (prefs.scratchTips || 0) + 1; savePrefs(); toast('To delete what you scribbled over, keep the pen down for a moment before lifting.');
+      }
       if (g.s.p.length) apply({ pid: g.p.id, remove: [], add: [g.s] });
     } else if (g.gone) {
       const gone = [...g.gone.values()], made = [...g.made.values()];
