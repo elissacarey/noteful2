@@ -287,7 +287,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const g = gesture; if (!g) return; let pt = local(e);
     if (g.sel) return moveSelection(pt);
     if (g.s) {
-      if (g.snapped || g.wiped) return;
+      if (g.snapped) return;
       if (g.edge) pt = g.edge(pt);
       const [x, y] = toPage(g.i, ...pt), s = g.s.p, n = s.length;
       if (g.tool === 'tape') { g.s.p = [g.x, g.y, 1, r2(x), r2(y), 1]; g.s.sh = 1; return; }
@@ -297,7 +297,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       if (!g.edge) {
         if (!g.hold || Math.hypot(pt[0] - g.hold[0], pt[1] - g.hold[1]) > 4) { g.hold = pt; clearTimeout(g.timer); g.timer = setTimeout(() => snap(g), 550); }
         // A scribble only needs a short rest, and the tip may drift a little.
-        if (!g.rest || Math.hypot(pt[0] - g.rest[0], pt[1] - g.rest[1]) > 9) { g.rest = pt; clearTimeout(g.restTimer); g.restTimer = setTimeout(() => wipe(g), 250); }
+        if (!g.rest || Math.hypot(pt[0] - g.rest[0], pt[1] - g.rest[1]) > 9) { g.rest = pt; clearTimeout(g.restTimer); g.restTimer = setTimeout(() => gesture === g && wipe(g), 150); }
       }
     } else if (g.tool === 'eraser') erase(pt);
     else if (g.poly) g.poly.push(toPage(g.i, ...pt));
@@ -307,9 +307,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const s = Ink.scribble(g.s.p); return s ? Ink.covered(visible(g.p), s) : [];
   }
   function wipe(g) {
-    if (gesture !== g || g.snapped || g.wiped) return;
+    if (g.snapped) return;
     const under = scratched(g); if (!under.length) return;
-    g.wiped = true; g.s.p = []; g.drawn = 0; clearLive(); apply({ pid: g.p.id, remove: under, add: [] });
+    // The path is kept, so after a short pause the same scribble can carry on.
+    g.wiped = true; clearLive(); apply({ pid: g.p.id, remove: under, add: [] });
   }
   function snap(g) {
     if (gesture !== g || g.wiped) return;
@@ -322,6 +323,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function drawLive() {
     const g = gesture; if (!g) return drawOverlay();
     if (g.sel) return drawOverlay();
+    if (g.wiped) return;
     if (g.s) {
       live.style.opacity = g.tool === 'hl' ? 0.35 : 1;
       if (g.snapped || g.tool === 'tape' || g.tool === 'hl') { // few points or one width: redraw whole
@@ -352,6 +354,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (g.sel) return endSelection();
     if (g.s) {
       if (g.tool === 'tape' && Math.hypot(g.s.p[3] - g.s.p[0], g.s.p[4] - g.s.p[1]) < 5) { endLive(); return tap(g.start); }
+      if (g.wiped) { wipe(g); return endLive(); }
       if (g.s.p.length && !g.snapped && (prefs.scratchTips || 0) < 3 && scratched(g).length) { // lifted too soon to delete
         prefs.scratchTips = (prefs.scratchTips || 0) + 1; savePrefs(); toast('To delete what you scribbled over, keep the pen down for a moment before lifting.');
       }

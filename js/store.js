@@ -130,7 +130,18 @@ export async function saveFolder(f, isDirty = true) {
 export const liveFolder = id => { const f = id && folders.get(id); return f && !f.deleted ? f : null; };
 export const childFolders = parent => [...folders.values()]
   .filter(f => !f.deleted && (liveFolder(f.parent)?.id || null) === (parent || null))
-  .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  .sort((a, b) => (a.pos ?? Infinity) - (b.pos ?? Infinity) || a.name.localeCompare(b.name, undefined, { numeric: true })); // arranged ones first, the rest by name
+/** Put a folder in `parent`, just before the folder `before`, or at the end. Usually only this folder changes. */
+export async function placeFolder(id, parent, before = null) {
+  const list = childFolders(parent).filter(f => f.id !== id), i = list.findIndex(f => f.id === before), at = i < 0 ? list.length : i;
+  const lo = list[at - 1]?.pos, hi = list[at]?.pos, me = { ...folders.get(id), parent: parent || null };
+  if (list.every(f => f.pos != null)) {
+    me.pos = !list.length ? 1 : at === 0 ? hi - 1 : at === list.length ? lo + 1 : (lo + hi) / 2;
+    if ((at === 0 || me.pos > lo) && (at === list.length || me.pos < hi)) return saveFolder(me);
+  }
+  list.splice(at, 0, me); // first time here, or no room left between two: number them all
+  for (const [k, f] of list.entries()) if (f === me || f.pos !== k + 1) await saveFolder({ ...f, pos: k + 1 });
+}
 export function inFolder(id, root) {
   for (const seen = new Set(); id && !seen.has(id); id = folders.get(id)?.parent) { if (id === root) return true; seen.add(id); }
   return false;

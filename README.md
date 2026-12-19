@@ -28,9 +28,13 @@ _Trash/                       PDFs of notes in the trash
 
 In Noteful, export your notes as an archive. In this app, open a folder (or stay at the top level), tap **Import** and choose the `.zip`, or a single `.noteful` file. Folders, page order, layers, bookmarks, outlines, recordings and typed text carry over, and ink stays editable. Importing the same archive again adds nothing twice. The first backup of a large library can take several hours, because GitHub limits how quickly files can be added: leave the app open, and it carries on where it stopped.
 
+## Arrange folders
+
+Press a folder for a moment, then drag it, in the sidebar or under **My notes**. Drop it between two folders to reorder, or onto a folder to put it inside. To take it out again, drop it on **My notes**. The folder's menu has **Move up**, **Move down** and **Move** as well. Folders you have not arranged are listed by name.
+
 ## Scribble to delete
 
-With the pen or pencil, scribble back and forth over writing (at least four strokes, in any direction; six for a single letter), then rest the tip for about a quarter of a second before lifting. The writing under the scribble disappears. Undo brings it back. The highlighter never deletes.
+With the pen or pencil, scribble back and forth over writing (at least four strokes, in any direction; six for a single letter), then rest the tip for a moment (0.15 seconds) before lifting. The writing under the scribble disappears. Undo brings it back. The highlighter never deletes.
 
 ## Handwriting search
 

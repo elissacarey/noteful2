@@ -6,6 +6,7 @@ import * as Hand from './handwriting.js';
 import { matchLines } from './search.js';
 import { importNoteful, isNoteful } from './noteful.js';
 import { uid } from './merge.js';
+import { draggable, dragging } from './reorder.js';
 import { importPdf, importImage, buildPdf } from './pdf.js';
 import { openEditor, choosePaper, drawThumb } from './editor.js';
 import { h, setKids, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
@@ -44,18 +45,38 @@ function visibleNotes() {
 }
 function go(w) { where = w; query = ''; document.body.classList.remove('nav-open'); library(); }
 
+// ---------- arranging folders ----------
+const shown = p => Store.liveFolder(p)?.id || null;
+function canDrop(id, to, spot) { // never inside itself or one of its own folders
+  if (id === to) return false;
+  return !Store.inFolder(spot === 'into' ? to : shown(Store.folders.get(to)?.parent), id);
+}
+async function dropFolder(id, to, spot) {
+  const was = Store.folders.get(id); if (!Store.liveFolder(id) || to && !Store.liveFolder(to) || !canDrop(id, to, spot)) return;
+  let parent = to;
+  if (spot === 'into') { if (shown(was.parent) === to) return; await Store.saveFolder({ ...was, parent: to, pos: undefined }); }
+  else {
+    parent = shown(Store.folders.get(to).parent); const list = Store.childFolders(parent).filter(f => f.id !== id), i = list.findIndex(f => f.id === to);
+    await Store.placeFolder(id, parent, spot === 'before' ? to : list[i + 1]?.id);
+  }
+  if (parent === shown(was.parent)) return;
+  if (parent) expanded.add(parent);
+  toast(`Moved "${was.name}" to ${parent ? `"${Store.folders.get(parent).name}"` : 'My notes'}`, { label: 'Undo', run: () => { const now = Store.liveFolder(id); if (now) Store.saveFolder({ ...now, parent: was.parent, pos: was.pos }); } });
+}
+const handle = (el, f) => draggable(el, { id: f.id, label: [h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 18)), f.name], can: canDrop, drop: dropFolder, end: () => library() });
+
 function tree(parent, depth) {
   return Store.childFolders(parent).map(f => {
     const kids = Store.childFolders(f.id), open = expanded.has(f.id);
-    return [h('div', { class: 'nav' + (where.kind === 'folder' && where.id === f.id ? ' on' : ''), style: { paddingLeft: 6 + depth * 16 + 'px' } },
+    return [h('div', { class: 'nav' + (where.kind === 'folder' && where.id === f.id ? ' on' : ''), 'data-drop': f.id, 'data-edges': 'y', 'data-open': open && kids.length > 0, style: { paddingLeft: 6 + depth * 16 + 'px' } },
       h('button', { class: 'twist', style: { visibility: kids.length ? 'visible' : 'hidden', transform: open ? 'rotate(90deg)' : '' }, 'aria-label': open ? 'Collapse' : 'Expand', onclick: () => { open ? expanded.delete(f.id) : expanded.add(f.id); library(); } }, '›'),
-      h('button', { class: 'go', onclick: () => go({ kind: 'folder', id: f.id }) }, h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 18)), f.name)), open ? tree(f.id, depth + 1) : ''];
+      handle(h('button', { class: 'go', onclick: () => go({ kind: 'folder', id: f.id }) }, h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 18)), f.name), f)), open ? tree(f.id, depth + 1) : ''];
   });
 }
 async function library() {
-  if (editor) return;
+  if (editor || dragging()) return; // a drag redraws when it ends
   const job = ++drawJob, focus = document.activeElement?.id === 'search', grid = h('div', { class: 'grid' });
-  const nav = (kind, ic, id = null, label = NAMES[kind]) => h('div', { class: 'nav' + (where.kind === kind && where.id === id ? ' on' : '') }, h('button', { class: 'go', onclick: () => go({ kind, id }) }, icon(ic, 18), label));
+  const nav = (kind, ic, id = null, label = NAMES[kind]) => h('div', { class: 'nav' + (where.kind === kind && where.id === id ? ' on' : ''), 'data-drop': kind === 'folder' ? '' : null }, h('button', { class: 'go', onclick: () => go({ kind, id }) }, icon(ic, 18), label));
   const tags = [...new Set(live().filter(n => !n.trashed).flatMap(n => n.tags))].sort((a, b) => a.localeCompare(b));
   const here = where.kind === 'folder' ? Store.liveFolder(where.id) : null; if (where.kind === 'folder' && !here) where.id = null;
   const crumbs = []; for (let f = here; f && crumbs.length < 30; f = Store.liveFolder(f.parent)) crumbs.unshift(f);
@@ -69,7 +90,7 @@ async function library() {
     h('div', { class: 'scrim', onclick: () => document.body.classList.remove('nav-open') }),
     h('main', { class: 'main' },
       h('div', { class: 'bar' }, btn('menu', 'Show sidebar', () => document.body.classList.toggle('nav-open'), { class: 'icon burger' }),
-        h('nav', { class: 'crumbs' }, where.kind === 'folder' ? [h('button', { onclick: () => go({ kind: 'folder', id: null }) }, 'My notes'), crumbs.map(f => [h('span', {}, '/'), h('button', { onclick: () => go({ kind: 'folder', id: f.id }) }, f.name)])] : h('b', {}, where.kind === 'tag' ? `Tag: ${where.id}` : NAMES[where.kind])),
+        h('nav', { class: 'crumbs' }, where.kind === 'folder' ? [h('button', { 'data-drop': '', onclick: () => go({ kind: 'folder', id: null }) }, 'My notes'), crumbs.map(f => [h('span', {}, '/'), h('button', { 'data-drop': f.id, onclick: () => go({ kind: 'folder', id: f.id }) }, f.name)])] : h('b', {}, where.kind === 'tag' ? `Tag: ${where.id}` : NAMES[where.kind])),
         search),
       h('div', { class: 'bar' },
         where.kind === 'trash' ? h('button', { class: 'danger', onclick: emptyTrash }, 'Empty trash') : [h('button', { class: 'primary', onclick: newNote }, icon('plus', 18), 'New note'), h('button', { onclick: () => newFolder(where.kind === 'folder' ? where.id : null) }, icon('folder', 18), 'New folder'), h('button', { onclick: importFiles }, icon('share', 18), 'Import')],
@@ -93,7 +114,7 @@ async function library() {
 }
 function folderCard(f) {
   const n = live().filter(x => !x.trashed && x.folder === f.id).length + Store.childFolders(f.id).length;
-  return h('div', { class: 'card folder' }, h('button', { class: 'pic', onclick: () => go({ kind: 'folder', id: f.id }), 'aria-label': `Open folder ${f.name}` }, h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 72))),
+  return h('div', { class: 'card folder', 'data-drop': f.id, 'data-edges': query ? null : 'x' }, handle(h('button', { class: 'pic', onclick: () => go({ kind: 'folder', id: f.id }), 'aria-label': `Open folder ${f.name}` }, h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 72))), f),
     h('div', { class: 'meta' }, h('div', {}, h('b', {}, f.name), h('small', {}, `${n} item${n === 1 ? '' : 's'}`)), btn('more', `Options for ${f.name}`, e => folderMenu(e.currentTarget, f))));
 }
 const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); e.target.load(); } }), { rootMargin: '300px' });
@@ -145,9 +166,11 @@ async function importFiles() {
   note.remove();
 }
 function folderMenu(a, f) {
+  const list = Store.childFolders(f.parent), i = list.findIndex(x => x.id === f.id);
   menu(a, [['text', 'Rename', async () => { const v = await ask('Rename folder', f.name); if (v) Store.saveFolder({ ...f, name: v }); }],
     ['star', 'Color', () => dialog('Folder color', close => h('div', { class: 'swatches' }, ['#5b8def', '#e25c5c', '#e59a3c', '#4caf7a', '#9a6fe0', '#e07bb0', '#7c8794'].map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': c, onclick: () => { Store.saveFolder({ ...f, color: c }); close(); } }))))],
-    ['folder', 'Move', async () => { const p = await chooseFolder(`Move "${f.name}"`, f.id); if (p !== undefined) Store.saveFolder({ ...f, parent: p }); }],
+    ['folder', 'Move', async () => { const p = await chooseFolder(`Move "${f.name}"`, f.id); if (p !== undefined && p !== shown(f.parent)) Store.saveFolder({ ...f, parent: p, pos: undefined }); }],
+    i > 0 && ['up', 'Move up', () => Store.placeFolder(f.id, shown(f.parent), list[i - 1].id)], i < list.length - 1 && ['down', 'Move down', () => Store.placeFolder(f.id, shown(f.parent), list[i + 2]?.id)],
     ['trash', 'Delete', async () => {
       const inside = [...Store.folders.values()].filter(x => !x.deleted && Store.inFolder(x.id, f.id)), ids = new Set(inside.map(x => x.id)), ns = live().filter(n => !n.trashed && ids.has(n.folder));
       if (!await confirmBox(`Delete "${f.name}"?`, `${ns.length} note${ns.length === 1 ? '' : 's'} inside will move to Trash.`, 'Delete', true)) return;
