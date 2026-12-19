@@ -42,7 +42,9 @@ Press a folder for a moment, then drag it, in the sidebar or under **My notes**.
 
 Inside a note, press and hold a finger where you want it, then tap **Paste**. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
 
-## Start a new section
+## Add pages and sections
+
+**Add page** gives a sheet that is lined from top to bottom. In a grid, dotted or Cornell note, it keeps that paper.
 
 Inside a note, open the **More** menu and choose **Start new section**. A lined page with a clear space at the top for a heading is added after the page you are on, whatever paper the note uses. **New section** under the last page adds one at the end.
 

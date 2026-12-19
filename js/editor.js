@@ -596,8 +596,8 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
 
   // ---------- pages ----------
   async function reload() { pages = await Store.notePages(note); measure(); if (editing) { editing.i = pages.findIndex(p => p.id === editing.pid); if (editing.i < 0) { editing.area.remove(); editing = null; } } deselect(); place(); repaintAll(); if (!side.hidden) panel(side.kind, true); }
-  /** Add a page like the one before it, or on the paper given. */
-  async function insertPage(at, as) { const s = pages[Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, ...(s.bg ? { tpl: 'blank' } : { tpl: s.tpl, paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
+  /** Add a page that is lined from top to bottom, or on the paper given. Grid, dotted and Cornell notes carry on as they are. */
+  async function insertPage(at, as) { const s = pages[Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, tpl: !s.bg && ['grid', 'dotted', 'cornell'].includes(s.tpl) ? s.tpl : 'full', ...(!s.bg && { paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
   /** Lined paper with a clear space at the top for a heading, whatever paper the note uses. */
   const newSection = at => insertPage(at, { tpl: 'lined' });
   /** The delete buttons are easy to hit by accident, so a page with something on it is only deleted after a question. */
@@ -742,7 +742,7 @@ export function choosePaper(title, cur = { tpl: 'lined', paper: 'white' }, all, 
     const name = suggested && h('input', { placeholder: suggested, 'data-focus': true, 'aria-label': 'Title', enterKeyHint: 'done' });
     const finish = () => close(all ? { ...v, everywhere } : { ...v, title: name?.value.trim() || suggested });
     const draw = () => setKids(box, 
-      h('div', { class: 'papers' }, ['blank', 'lined', 'grid', 'dotted', 'cornell'].map(t => { const c = h('canvas'); c.width = 180; c.height = 233; const g = c.getContext('2d'); g.scale(180 / 612, 180 / 612); Ink.drawPaper(g, { w: 612, h: 792, tpl: t, paper: v.paper }); return h('button', { type: 'button', 'aria-pressed': v.tpl === t, onclick: () => { v.tpl = t; draw(); } }, c, t[0].toUpperCase() + t.slice(1)); })),
+      h('div', { class: 'papers' }, [['blank', 'Blank'], ['lined', 'Lined with heading space'], ['full', 'Lined all over'], ['grid', 'Grid'], ['dotted', 'Dotted'], ['cornell', 'Cornell']].map(([t, label]) => { const c = h('canvas'); c.width = 180; c.height = 233; const g = c.getContext('2d'); g.scale(180 / 612, 180 / 612); Ink.drawPaper(g, { w: 612, h: 792, tpl: t, paper: v.paper }); return h('button', { type: 'button', 'aria-pressed': v.tpl === t, onclick: () => { v.tpl = t; draw(); } }, c, label); })),
       h('div', { class: 'row' }, ['white', 'cream', 'dark'].map(t => h('button', { type: 'button', class: 'chip', 'aria-pressed': v.paper === t, onclick: () => { v.paper = t; draw(); } }, t[0].toUpperCase() + t.slice(1)))),
       h('div', { class: 'row end' }, all && h('label', {}, h('input', { type: 'checkbox', checked: everywhere, onchange: e => { everywhere = e.target.checked; } }), ' All pages'), h('button', { class: 'primary', type: 'button', onclick: finish }, all ? 'Apply' : 'Create')));
     draw(); return name ? h('form', { onsubmit: e => { e.preventDefault(); finish(); } }, h('label', { class: 'field' }, 'Title', name), box) : box;
