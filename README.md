@@ -32,6 +32,8 @@ In Noteful, export your notes as an archive. In this app, open a folder (or stay
 
 Only Apple Pencil (or a mouse) writes, erases and selects. One finger moves the page and two fingers zoom. Tap with two fingers to undo, three to redo.
 
+Very light Pencil contact leaves no ink, so brushing the page between letters does not add stray marks. To change how hard you need to press, open a note's **More** menu and choose **Pencil touch**.
+
 ## Arrange folders
 
 Press a folder for a moment, then drag it, in the sidebar or under **My notes**. Drop it between two folders to reorder, or onto a folder to put it inside. To take it out again, drop it on **My notes**. The folder's menu has **Move up**, **Move down** and **Move** as well. Folders you have not arranged are listed by name.

@@ -15,6 +15,8 @@ const DEFAULTS = {
   tool: 'pen', eraser: 'stroke', eraserSize: 12, snap: true,
   pen: { c: '#1b1b1f', w: 1.8 }, pencil: { c: '#1b1b1f', w: 1.4 }, hl: { c: '#f4c20d', w: 14 }, tape: { c: '#e8b4b8', w: 22 }, text: { c: '#1b1b1f', w: 16, bold: false },
 };
+// How hard Pencil must press before it leaves ink (0 to 1; ordinary writing is about 0.2 to 0.4).
+const TOUCH = { light: [0.025, 'Light: shows the faintest touch'], normal: [0.08, 'Normal'], firm: [0.14, 'Firm: ignores more stray marks'] };
 const SIZES = { pen: [1, 1.8, 3, 5], pencil: [1, 1.4, 2.2, 3.5], hl: [8, 14, 22], tape: [14, 22, 34], text: [12, 16, 22, 32] };
 let clipboard = [];
 
@@ -281,6 +283,19 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     return pr * (1 + 5 * Math.max(0, 0.95 - alt)); // shading with the side of the tip
   };
 
+  let hasForce = false; // some pens never report pressure, and must still write
+  /** Whether the pen presses hard enough to leave ink. Once writing, it may ease to half as hard before the ink stops. */
+  function presses(e, g, on) {
+    if (e.pointerType !== 'pen') return true;
+    if (e.pressure > 0) hasForce = true; if (!hasForce) return true;
+    const min = (TOUCH[prefs.touch] || TOUCH.normal)[0] * (g.tool === 'pen' ? 1 : 0.5); // shading and highlighting are lighter work
+    return e.pressure >= (on ? min / 2 : min);
+  }
+  /** The inked pieces of a stroke, without the stretches where the pen barely brushed the page. */
+  function pieces(g) {
+    const out = []; g.on.forEach((on, i) => { if (!on) return; if (!g.on[i - 1]) out.push([]); out.at(-1).push(...g.s.p.slice(i * 3, i * 3 + 3)); }); return out;
+  }
+
   function begin(e, pt) {
     const was = editing; commitText();
     const tool = e.buttons & 32 ? 'eraser' : prefs.tool;
@@ -292,7 +307,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (['pen', 'pencil', 'hl', 'tape'].includes(tool)) {
       const o = prefs[tool]; gesture.s = { id: uid(), t: 's', tool, c: o.c, w: o.w, l: layer, z: stamp(), p: [] };
       if (ruler && tool !== 'tape') gesture.edge = rulerEdge(pt);
-      gesture.drawn = 0; move(e); frame();
+      gesture.on = []; gesture.drawn = 0; move(e); frame();
     } else if (tool === 'eraser') { gesture.gone = new Map(); gesture.made = new Map(); erase(pt); }
     else if (tool === 'lasso') gesture.poly = [[x, y]];
   }
@@ -305,8 +320,18 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       const [x, y] = toPage(g.i, ...pt), s = g.s.p, n = s.length;
       if (g.tool === 'tape') { g.s.p = [g.x, g.y, 1, r2(x), r2(y), 1]; g.s.sh = 1; return; }
       const f = factor(e, g.tool);
-      if (n && Math.hypot(x - s[n - 3], y - s[n - 2]) < 0.7 / view.z) return;
-      s.push(r2(x), r2(y), r2(n ? s[n - 1] * 0.6 + f * 0.4 : f * 0.8));
+      const k = g.on.length; let was = k > 0 && g.on[k - 1];
+      let on = presses(e, g, was);
+      // The first reading of a pen's pressure is often a guess, so the next one decides.
+      if (!k && on && e.pointerType === 'pen' && hasForce) { g.guess = true; on = false; } else if (k && e.type !== 'pointerup') {
+        if (g.guess && on) { g.on[0] = was = true; g.drawn = 0; } // it was right: keep the very start of the stroke
+        g.guess = false;
+      }
+      if (n && Math.hypot(x - s[n - 3], y - s[n - 2]) < 0.7 / view.z) {
+        if (on && !was) { g.on[k - 1] = true; s[n - 1] = r2(f * 0.8); g.drawn = Math.min(g.drawn, k - 1); }
+        return;
+      }
+      s.push(r2(x), r2(y), r2(was ? s[n - 1] * 0.6 + f * 0.4 : f * 0.8)); g.on.push(on);
       if (!g.edge) {
         if (!g.hold || Math.hypot(pt[0] - g.hold[0], pt[1] - g.hold[1]) > 4) { g.hold = pt; clearTimeout(g.timer); g.timer = setTimeout(() => snap(g), 550); }
         // A scribble only needs a short rest, and the tip may drift a little.
@@ -317,7 +342,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   function scratched(g) { // what a scribble goes over, if this stroke is one
     if (g.tool === 'hl' || g.edge) return [];
-    const s = Ink.scribble(g.s.p); return s ? Ink.covered(visible(g.p), s) : [];
+    const s = Ink.scribble(pieces(g).flat()); return s ? Ink.covered(visible(g.p), s) : [];
   }
   function wipe(g) {
     if (g.snapped) return;
@@ -328,7 +353,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function snap(g) {
     if (gesture !== g || g.wiped) return;
     if (!prefs.snap || g.tool === 'pencil') return;
-    const p = Ink.recognise(g.s.p); if (!p) return;
+    const ink = pieces(g).flat(), p = ink.length > 3 && Ink.recognise(ink); if (!p) return;
     g.snapped = true; g.s = { ...g.s, p, sh: 1 }; frame();
   }
   let framed = false;
@@ -340,13 +365,14 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (g.s) {
       live.style.opacity = g.tool === 'hl' ? 0.35 : 1;
       if (g.snapped || g.tool === 'tape' || g.tool === 'hl') { // few points or one width: redraw whole
-        clearLive(); onPage(g.i); if (g.s.p.length) Ink.drawStroke(lg, { ...g.s, tool: g.tool === 'hl' ? 'marker' : g.tool }); return;
+        clearLive(); onPage(g.i); for (const p of g.snapped || g.tool === 'tape' ? [g.s.p] : pieces(g)) if (p.length) Ink.drawStroke(lg, { ...g.s, p, tool: g.tool === 'hl' ? 'marker' : g.tool }); return;
       }
       // Freehand ink: only draw what is new, so long strokes stay as fast as short ones.
       const p = g.s.p, n = p.length / 3; if (!g.drawn) clearLive(); onPage(g.i);
       lg.lineCap = lg.lineJoin = 'round'; lg.strokeStyle = g.s.c;
       for (let i = g.drawn; i < n; i++) {
-        const a = Math.max(0, i - 1) * 3, o = Math.max(0, i - 2) * 3, b = i * 3;
+        if (!g.on[i]) continue;
+        const i1 = g.on[i - 1] ? i - 1 : i, a = i1 * 3, o = (g.on[i1 - 1] ? i1 - 1 : i1) * 3, b = i * 3;
         lg.lineWidth = Math.max(0.2, p[b + 2] * g.s.w); lg.beginPath();
         lg.moveTo((p[o] + p[a]) / 2, (p[o + 1] + p[a + 1]) / 2);
         lg.quadraticCurveTo(p[a], p[a + 1], (p[a] + p[b]) / 2, (p[a + 1] + p[b + 1]) / 2); lg.lineTo(p[b] + 0.01, p[b + 1]); lg.stroke();
@@ -368,10 +394,13 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (g.s) {
       if (g.tool === 'tape' && Math.hypot(g.s.p[3] - g.s.p[0], g.s.p[4] - g.s.p[1]) < 5) { endLive(); return tap(g.start); }
       if (g.wiped) { wipe(g); return endLive(); }
-      if (g.s.p.length && !g.snapped && (prefs.scratchTips || 0) < 3 && scratched(g).length) { // lifted too soon to delete
+      if (g.guess && !g.on.includes(true)) g.on[0] = true; // a dot too quick for a second reading
+      const ink = g.snapped || g.tool === 'tape' ? [g.s.p] : pieces(g);
+      if (!g.snapped && (prefs.scratchTips || 0) < 3 && scratched(g).length) { // lifted too soon to delete
         prefs.scratchTips = (prefs.scratchTips || 0) + 1; savePrefs(); toast('To delete what you scribbled over, keep the pen down for a moment before lifting.');
       }
-      if (g.s.p.length) apply({ pid: g.p.id, remove: [], add: [g.s] });
+      const add = ink.filter(p => p.length).map((p, i) => i ? { ...g.s, id: uid(), z: stamp(), p } : { ...g.s, p });
+      if (add.length) apply({ pid: g.p.id, remove: [], add });
     } else if (g.gone) {
       const gone = [...g.gone.values()], made = [...g.made.values()];
       g.p.items = [...g.p.items.filter(i => !g.made.has(i.id)), ...gone];
@@ -625,7 +654,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function moreMenu(a) {
     menu(a, [['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Insert PDF pages', importInto], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
       ['mic', `Recordings (${note.recordings.length})`, recordings], ['pen', prefs.snap ? 'Turn off shape snapping' : 'Turn on shape snapping', () => { prefs.snap = !prefs.snap; savePrefs(); toast(prefs.snap ? 'Draw a shape and hold still to tidy it' : 'Shape snapping is off'); }],
-      ['search', 'Fit page width', () => { view.z = fitZoom(); view.x = -vw / view.z / 2; place(); }], ['cloud', 'Sync now', () => Sync.config() ? Sync.syncNow() : toast('Connect GitHub in the library settings first')]]);
+      ['search', 'Fit page width', () => { view.z = fitZoom(); view.x = -vw / view.z / 2; place(); }], ['pen', 'Pencil touch', () => menu(a, Object.entries(TOUCH).map(([k, [, label]]) => ['pen', (prefs.touch || 'normal') === k ? `${label} ✓` : label, () => { prefs.touch = k; savePrefs(); }]))], ['cloud', 'Sync now', () => Sync.config() ? Sync.syncNow() : toast('Connect GitHub in the library settings first')]]);
   }
   async function searchNote() {
     await dialog('Search in note', close => {
