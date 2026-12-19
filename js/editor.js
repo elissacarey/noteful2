@@ -61,7 +61,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     view.x = w >= docW ? -w / 2 : Math.max(-halfW, Math.min(halfW - w, view.x));
     view.y = docH <= hh ? 0 : Math.max(0, Math.min(docH - hh, view.y));
   }
-  const addBtn = h('button', { class: 'addpage', onclick: () => insertPage(pages.length) }, icon('plus', 18), 'Add page');
+  const addBtn = h('div', { class: 'addpage' }, h('button', { onclick: () => insertPage(pages.length) }, icon('plus', 18), 'Add page'), h('button', { onclick: () => newSection(pages.length) }, icon('note', 18), 'New section'));
   stage.append(addBtn);
 
   let settleTimer;
@@ -596,7 +596,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
 
   // ---------- pages ----------
   async function reload() { pages = await Store.notePages(note); measure(); if (editing) { editing.i = pages.findIndex(p => p.id === editing.pid); if (editing.i < 0) { editing.area.remove(); editing = null; } } deselect(); place(); repaintAll(); if (!side.hidden) panel(side.kind, true); }
-  async function insertPage(at) { const s = pages[Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage(s.bg ? { w: s.w, h: s.h, tpl: 'blank' } : { w: s.w, h: s.h, tpl: s.tpl, paper: s.paper })], at); touched = true; await reload(); jump(at); }
+  /** Add a page like the one before it, or on the paper given. */
+  async function insertPage(at, as) { const s = pages[Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, ...(s.bg ? { tpl: 'blank' } : { tpl: s.tpl, paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
+  /** Lined paper with a clear space at the top for a heading, whatever paper the note uses. */
+  const newSection = at => insertPage(at, { tpl: 'lined' });
   async function deletePage(i) {
     if (pages.length === 1) return toast('A note needs at least one page');
     const p = structuredClone(pages[i]); await Store.removePage(note, p.id); touched = true; await reload();
@@ -636,7 +639,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       const card = h('div', { class: 'thumb' + (i === place.cur ? ' on' : '') }, h('button', { class: 'pic', 'aria-label': `Go to page ${i + 1}`, onclick: () => jump(i) }, c),
         h('div', { class: 'row' }, h('span', { class: 'label' }, p.ot ? `${i + 1}  ${p.ot}` : String(i + 1)), btn('bookmark', p.bm ? 'Remove bookmark' : 'Bookmark', () => setPage(p, { bm: !p.bm }), { class: 'icon' + (p.bm ? ' marked' : '') }),
           btn('more', 'Page options', e => menu(e.currentTarget, [
-            ['text', p.ot ? 'Edit title' : 'Add title', () => rename(p)], ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['plus', 'Add page after', () => insertPage(i + 1)],
+            ['text', p.ot ? 'Edit title' : 'Add title', () => rename(p)], ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['plus', 'Add page after', () => insertPage(i + 1)], ['note', 'Start new section after', () => newSection(i + 1)],
             ['copy', 'Duplicate', async () => { await Store.addPages(note, [{ ...structuredClone(p), id: uid(), mu: stamp(), dead: {}, items: p.items.map(x => ({ ...structuredClone(x), id: uid() })) }], i + 1); touched = true; reload(); }],
             !p.bg && ['note', 'Change paper', () => paperDialog(p)], ['trash', 'Delete page', () => deletePage(i), 'danger']]))));
       card.draw = () => drawThumb(c, p, note); return card;
@@ -652,7 +655,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     for (const q of everywhere ? pages.filter(x => !x.bg) : [p]) await setPage(q, patch);
   }
   function moreMenu(a) {
-    menu(a, [['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Insert PDF pages', importInto], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
+    menu(a, [['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Start new section', () => newSection(place.cur + 1)], ['note', 'Insert PDF pages', importInto], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
       ['mic', `Recordings (${note.recordings.length})`, recordings], ['pen', prefs.snap ? 'Turn off shape snapping' : 'Turn on shape snapping', () => { prefs.snap = !prefs.snap; savePrefs(); toast(prefs.snap ? 'Draw a shape and hold still to tidy it' : 'Shape snapping is off'); }],
       ['search', 'Fit page width', () => { view.z = fitZoom(); view.x = -vw / view.z / 2; place(); }], ['pen', 'Pencil touch', () => menu(a, Object.entries(TOUCH).map(([k, [, label]]) => ['pen', (prefs.touch || 'normal') === k ? `${label} ✓` : label, () => { prefs.touch = k; savePrefs(); }]))], ['cloud', 'Sync now', () => Sync.config() ? Sync.syncNow() : toast('Connect GitHub in the library settings first')]]);
   }

@@ -37,7 +37,7 @@ a{color:var(--accent)}h1,h2,h3{margin:0}h1{font-size:21px}h2{font-size:18px}h3{f
 .rec{color:#fff!important;background:#d32f2f!important;border-radius:50%}.work{flex:1;display:flex;min-height:0}
 .port{position:relative;flex:1;min-width:0;overflow:hidden;background:var(--desk);touch-action:none;cursor:crosshair}.stage,.live{position:absolute;inset:0}.live{pointer-events:none}
 .page{position:absolute;left:0;top:0;overflow:hidden;box-shadow:0 1px 6px #0003;transform-origin:0 0}.page canvas{position:absolute;display:block}
-.addpage{position:absolute;left:0;top:0;white-space:nowrap}
+.addpage{position:absolute;left:0;top:0;white-space:nowrap;display:flex;gap:10px}
 .port textarea{position:absolute;margin:0;padding:0;border:0;outline:1.5px dashed #2f6fed;outline-offset:3px;background:transparent;resize:none;overflow:hidden;border-radius:0;white-space:pre-wrap;overflow-wrap:break-word;touch-action:auto}
 .selbar{position:absolute;display:flex;background:var(--card);border:1px solid var(--line);border-radius:11px;box-shadow:0 4px 16px #0003;z-index:4;max-width:calc(100% - 12px);overflow-x:auto}.selbar>button{border:0;background:none;white-space:nowrap;min-height:42px}
 .ruler{position:absolute;left:0;top:0;width:640px;height:64px;background:repeating-linear-gradient(90deg,#4448 0 1px,transparent 1px 12px) top/100% 12px no-repeat,repeating-linear-gradient(90deg,#4448 0 1px,transparent 1px 12px) bottom/100% 12px no-repeat,#e9eef7cc;border:1px solid #8899;border-radius:5px;display:flex;align-items:center;justify-content:center;gap:12px;color:#223;touch-action:none;z-index:3;cursor:grab}.knob{width:36px;height:36px;min-height:36px;border-radius:50%;padding:0;background:#fff;color:#223}
