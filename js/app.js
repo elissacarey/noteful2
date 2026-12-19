@@ -12,7 +12,7 @@ import { openEditor, choosePaper, drawThumb } from './editor.js';
 import { h, setKids, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
 
 const root = document.querySelector('#app');
-let where = { kind: 'folder', id: null }, sort = 'updated', query = '', editor = null, expanded = new Set(), drawJob = 0, paper = { tpl: 'lined', paper: 'white' };
+let where = { kind: 'folder', id: null }, sort = 'updated', query = '', editor = null, expanded = new Set(), drawJob = 0, refill = null, paper = { tpl: 'lined', paper: 'white' };
 const live = () => [...Store.notes.values()].filter(n => !n.deleted);
 const modified = n => Math.max(n.touched, ...Object.values(n.f));
 
@@ -68,25 +68,31 @@ const handle = (el, f) => draggable(el, { id: f.id, label: [h('span', { style: {
 function tree(parent, depth) {
   return Store.childFolders(parent).map(f => {
     const kids = Store.childFolders(f.id), open = expanded.has(f.id);
-    return [h('div', { class: 'nav' + (where.kind === 'folder' && where.id === f.id ? ' on' : ''), 'data-drop': f.id, 'data-edges': 'y', 'data-open': open && kids.length > 0, style: { paddingLeft: 6 + depth * 16 + 'px' } },
+    return [handle(h('div', { class: 'nav' + (where.kind === 'folder' && where.id === f.id ? ' on' : ''), 'data-drop': f.id, 'data-edges': 'y', 'data-open': open && kids.length > 0, style: { paddingLeft: 6 + depth * 16 + 'px' } },
       h('button', { class: 'twist', style: { visibility: kids.length ? 'visible' : 'hidden', transform: open ? 'rotate(90deg)' : '' }, 'aria-label': open ? 'Collapse' : 'Expand', onclick: () => { open ? expanded.delete(f.id) : expanded.add(f.id); library(); } }, '›'),
-      handle(h('button', { class: 'go', onclick: () => go({ kind: 'folder', id: f.id }) }, h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 18)), f.name), f)), open ? tree(f.id, depth + 1) : ''];
+      h('button', { class: 'go', onclick: () => go({ kind: 'folder', id: f.id }) }, h('span', { style: { color: f.color || '#5b8def' } }, icon('folder', 18)), f.name)), f), open ? tree(f.id, depth + 1) : ''];
   });
 }
-async function library() {
-  if (editor || dragging()) return; // a drag redraws when it ends
-  const job = ++drawJob, focus = document.activeElement?.id === 'search', grid = h('div', { class: 'grid' });
+function sidebar() {
   const nav = (kind, ic, id = null, label = NAMES[kind]) => h('div', { class: 'nav' + (where.kind === kind && where.id === id ? ' on' : ''), 'data-drop': kind === 'folder' ? '' : null }, h('button', { class: 'go', onclick: () => go({ kind, id }) }, icon(ic, 18), label));
   const tags = [...new Set(live().filter(n => !n.trashed).flatMap(n => n.tags))].sort((a, b) => a.localeCompare(b));
+  return h('aside', { class: 'sidebar' }, h('div', { class: 'brand' }, h('h1', {}, 'Noteful2'), btn('cog', 'Settings and backup', () => settings())),
+      nav('all', 'note'), nav('recent', 'clock'), nav('fav', 'star'), nav('trash', 'trash'),
+      h('div', { class: 'label' }, 'Folders', btn('plus', 'New folder', () => newFolder(null))), nav('folder', 'folder', null, 'My notes'), tree(null, 1),
+      tags.length ? h('div', { class: 'label' }, 'Tags') : '', tags.map(t => nav('tag', 'tag', t, t)), syncBadge());
+}
+/** Draw the library. `soft` is for changes that arrive by themselves: a search box in use is then left alone, or its keyboard would close. */
+async function library(soft) {
+  if (editor || dragging()) return; // a drag redraws when it ends
+  const oldSide = root.querySelector('.sidebar'), sideScroll = oldSide?.scrollTop || 0;
+  if (soft && oldSide && document.activeElement?.id === 'search') { const s = sidebar(); oldSide.replaceWith(s); s.scrollTop = sideScroll; return refill(); }
+  const job = ++drawJob, focus = document.activeElement?.id === 'search', grid = h('div', { class: 'grid' });
   const here = where.kind === 'folder' ? Store.liveFolder(where.id) : null; if (where.kind === 'folder' && !here) where.id = null;
   const crumbs = []; for (let f = here; f && crumbs.length < 30; f = Store.liveFolder(f.parent)) crumbs.unshift(f);
   const search = h('input', { id: 'search', type: 'search', placeholder: 'Search notes', value: query, 'aria-label': 'Search notes', oninput: e => { query = e.target.value; clearTimeout(search.t); search.t = setTimeout(fill, 200); } });
   const oldScroll = root.querySelector('.main')?.scrollTop || 0;
   setKids(root, h('div', { class: 'library' },
-    h('aside', { class: 'sidebar' }, h('div', { class: 'brand' }, h('h1', {}, 'Noteful2'), btn('cog', 'Settings and backup', () => settings())),
-      nav('all', 'note'), nav('recent', 'clock'), nav('fav', 'star'), nav('trash', 'trash'),
-      h('div', { class: 'label' }, 'Folders', btn('plus', 'New folder', () => newFolder(null))), nav('folder', 'folder', null, 'My notes'), tree(null, 1),
-      tags.length ? h('div', { class: 'label' }, 'Tags') : '', tags.map(t => nav('tag', 'tag', t, t)), syncBadge()),
+    sidebar(),
     h('div', { class: 'scrim', onclick: () => document.body.classList.remove('nav-open') }),
     h('main', { class: 'main' },
       h('div', { class: 'bar' }, btn('menu', 'Show sidebar', () => document.body.classList.toggle('nav-open'), { class: 'icon burger' }),
@@ -97,7 +103,7 @@ async function library() {
         here ? btn('more', 'Folder options', e => folderMenu(e.currentTarget, here)) : '',
         h('label', { class: 'sort' }, 'Sort ', h('select', { onchange: e => { sort = e.target.value; Store.setKv('sort', sort); fill(); } }, [['updated', 'Last edited'], ['created', 'Created'], ['title', 'Name']].map(([v, l]) => h('option', { value: v, selected: sort === v }, l))))),
       grid)));
-  root.querySelector('.main').scrollTop = oldScroll; if (focus) { search.focus(); search.setSelectionRange(query.length, query.length); }
+  root.querySelector('.main').scrollTop = oldScroll; root.querySelector('.sidebar').scrollTop = sideScroll; refill = fill; if (focus) { search.focus(); search.setSelectionRange(query.length, query.length); }
   await fill();
 
   async function fill() {
@@ -248,7 +254,7 @@ async function start() {
   }
   await Store.open(); sort = await Store.kv('sort', 'updated'); paper = await Store.kv('paper', paper); navigator.storage?.persist?.().catch(() => {});
   let warned = 0; Store.events.addEventListener('save-error', e => { console.error(e.detail); if (Date.now() - warned > 5000) { warned = Date.now(); toast('Could not save! The device may be out of storage. Export this note before closing it.'); } });
-  let t; const refresh = () => { if (!editor) { clearTimeout(t); t = setTimeout(() => { if (!editor && !document.querySelector('.menu')) library(); }, 60); } };
+  let t; const refresh = () => { if (!editor) { clearTimeout(t); t = setTimeout(() => { if (dragging()) return refresh(); if (!editor && !document.querySelector('.menu')) library(true); }, dragging() ? 300 : 60); } };
   Store.events.addEventListener('change', refresh); Store.events.addEventListener('remote-change', refresh);
   await Audio.salvage().catch(console.error); await library(); await Sync.init(); Store.emit('sync'); await Hand.init();
   if ('serviceWorker' in navigator && location.protocol === 'https:') offline().catch(e => { console.error('Offline setup failed:', e); toast('Could not set up offline use. The app will try again next time it opens'); });

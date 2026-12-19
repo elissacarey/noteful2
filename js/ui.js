@@ -22,7 +22,7 @@ const P = {
   undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 010 10h-3', redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 000 10h3', pen: 'M4 20l1-5L16 4l4 4L9 19zM13 7l4 4', pencil: 'M4 20l2-7L16 3l5 5-10 10zM6 13l5 5M14 5l5 5',
   hl: 'M8 14l8-10 5 4-8 10zM8 14l-3 6h5l3-2', eraser: 'M8 20l-5-5L14 4l7 7-9 9zM8 10l7 7M8 20h12', lasso: 'M12 4c5 0 9 2.5 9 6s-4 6-9 6-9-2.5-9-6 4-6 9-6M7 15c-2 2-1 5 2 5', text: 'M5 6V4h14v2M12 4v16M9 20h6',
   tape: 'M3 9h18v6H3zM7 9v6M17 9v6', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01', ruler: 'M3 15L15 3l6 6L9 21zM7 11l2 2M10 8l3 3M13 5l2 2', mic: 'M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M6 11a6 6 0 0012 0M12 17v4',
-  stop: 'M7 7h10v10H7z', play: 'M8 5l11 7-11 7z', pause: 'M8 5v14M16 5v14', pages: 'M4 4h6v7H4zM14 4h6v7h-6zM4 14h6v7H4zM14 14h6v7h-6z', layers: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5', share: 'M12 15V3M8 7l4-4 4 4M6 11H5v10h14V11h-1',
+  stop: 'M7 7h10v10H7z', paste: 'M9 5H6v16h12V5h-3M9 3h6v4H9zM9 12h6M9 16h4', play: 'M8 5l11 7-11 7z', pause: 'M8 5v14M16 5v14', pages: 'M4 4h6v7H4zM14 4h6v7h-6zM4 14h6v7H4zM14 14h6v7h-6z', layers: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5', share: 'M12 15V3M8 7l4-4 4 4M6 11H5v10h14V11h-1',
   cloud: 'M7 18a4 4 0 010-8 6 6 0 0111-1 4.500 4.500 0 010 9z', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', eye: 'M2 12c4-8 16-8 20 0-4 8-16 8-20 0M12 9a3 3 0 100 6 3 3 0 000-6', check: 'M5 12l5 5L20 6', close: 'M6 6l12 12M18 6L6 18', bookmark: 'M7 3h10v18l-5-4-5 4z', copy: 'M8 8h12v12H8zM16 8V4H4v12h4', menu: 'M4 6h16M4 12h16M4 18h16', hand: 'M8 12V6a1.500 1.500 0 013 0v5V4a1.500 1.500 0 013 0v7V6a1.500 1.500 0 013 0v8c0 4-2 7-6 7-3 0-5-2-7-6l-1-3c1-1 3 0 4 2',
 };
 export function icon(name, size = 22) {
@@ -48,7 +48,7 @@ export function dialog(title, build) {
     d.addEventListener('click', e => { if (e.target === d) close(); });
     document.body.append(d); d.showModal();
     // Must happen inside the tap itself: iPadOS shows no keyboard for a later focus.
-    const first = d.querySelector('[data-focus]'); if (first) { first.focus(); first.select?.(); }
+    const first = d.querySelector('[data-focus]'); if (first) { if (document.activeElement === first) first.blur(); first.focus(); first.select?.(); }
   });
 }
 export const ask = (title, value = '', label = 'Save') => dialog(title, close => {

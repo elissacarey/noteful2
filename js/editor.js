@@ -5,13 +5,14 @@ import * as Sync from './sync.js';
 import * as Audio from './audio.js';
 import { uid, stamp } from './merge.js';
 import { importPdf, importImage, renderPdfPage } from './pdf.js';
+import { readClipboard, fromEvent } from './clipboard.js';
 import { matchLines } from './search.js';
 import { h, setKids, btn, icon, toast, dialog, ask, confirmBox, menu, pickFile } from './ui.js';
 
 const GAP = 20, MAX_PX = 9e6, r2 = v => Math.round(v * 100) / 100;
 export const COLORS = ['#1b1b1f', '#2458d3', '#d92d3a', '#1d8a4e', '#e07b00', '#7a3fc4', '#f4c20d', '#ff7ab6', '#ffffff'];
 const DEFAULTS = {
-  tool: 'pen', finger: null, eraser: 'stroke', eraserSize: 12, snap: true,
+  tool: 'pen', eraser: 'stroke', eraserSize: 12, snap: true,
   pen: { c: '#1b1b1f', w: 1.8 }, pencil: { c: '#1b1b1f', w: 1.4 }, hl: { c: '#f4c20d', w: 14 }, tape: { c: '#e8b4b8', w: 22 }, text: { c: '#1b1b1f', w: 16, bold: false },
 };
 const SIZES = { pen: [1, 1.8, 3, 5], pencil: [1, 1.4, 2.2, 3.5], hl: [8, 14, 22], tape: [14, 22, 34], text: [12, 16, 22, 32] };
@@ -181,13 +182,20 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function jumpIfHidden(pid) { const i = pages.findIndex(p => p.id === pid); if (tops[i] + pages[i].h < view.y || tops[i] > view.y + vh / view.z) jump(i); }
 
   // ---------- pointer input ----------
-  let gesture = null, penDown = false, penSeen = prefs.finger === false, ruler = null, inertia = 0;
+  let gesture = null, penDown = false, ruler = null, inertia = 0;
   const fingers = new Map(); let nav = null;
-  const fingerDraws = () => prefs.finger ?? !penSeen;
 
   const stopTouch = e => { if (!e.target.closest('textarea,button')) e.preventDefault(); };
   port.addEventListener('touchstart', stopTouch, { passive: false }); port.addEventListener('touchmove', stopTouch, { passive: false });
-  port.addEventListener('contextmenu', e => e.preventDefault());
+  port.addEventListener('contextmenu', e => { e.preventDefault(); if (e.button === 2 && !e.target.closest('textarea,button')) pasteMenu(e); });
+  let press = 0;
+  const unpress = () => { clearTimeout(press); press = 0; };
+  /** Press and hold without moving: offer to paste there. */
+  function startPress(e, pt) {
+    unpress(); if (e.pointerType === 'touch' && Math.max(e.width, e.height) > 80) return; // a palm
+    port.pressAt = pt;
+    press = setTimeout(() => { press = 0; if (penDown && e.pointerType === 'touch' || gesture?.sel) return; if (gesture) cancel(); fingers.clear(); nav = null; pasteMenu(e); }, 500);
+  }
   port.addEventListener('pointerdown', e => {
     if (e.target.closest('textarea,button,.ruler,.selbar')) return;
     cancelAnimationFrame(inertia); document.activeElement?.blur?.();
@@ -196,17 +204,20 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       if (penDown) return; // a resting palm
       fingers.set(e.pointerId, { x: pt[0], y: pt[1], sx: pt[0], sy: pt[1], t: performance.now() });
       port.setPointerCapture(e.pointerId);
-      if (fingers.size === 1 && fingerDraws()) { begin(e, pt); return; }
+      if (fingers.size === 1) startPress(e, pt); else unpress();
+      if (fingers.size === 1 && sel && beginSelection(e, pt)) return; // fingers never write: they move what is selected, or the paper
       if (gesture?.type === 'touch') cancel();
-      nav = { n: fingers.size, max: Math.max(nav?.max || 0, fingers.size), t: nav?.t || performance.now(), moved: nav?.moved || false, vx: 0, vy: 0, last: performance.now() };
+      nav = { n: fingers.size, max: Math.max(nav?.max || 0, fingers.size), t: nav?.t || performance.now(), moved: nav?.moved || false, was: nav?.was || !!editing, vx: 0, vy: 0, last: performance.now() };
       return;
     }
-    if (e.pointerType === 'pen') { penDown = true; if (!penSeen) { penSeen = true; if (prefs.finger == null) { prefs.finger = false; savePrefs(); } updateBar(); } fingers.clear(); nav = null; if (gesture) cancel(); }
+    unpress();
+    if (e.pointerType === 'pen') { penDown = true; if (['lasso', 'text'].includes(prefs.tool)) startPress(e, pt); fingers.clear(); nav = null; if (gesture) cancel(); }
     else if (e.button === 1) { fingers.set(e.pointerId, { x: pt[0], y: pt[1], sx: pt[0], sy: pt[1], t: 0 }); nav = { n: 1, max: 1, t: 0, moved: true, vx: 0, vy: 0, last: performance.now() }; port.setPointerCapture(e.pointerId); return; }
     else if (e.button !== 0) return;
     port.setPointerCapture(e.pointerId); begin(e, pt);
   });
   port.addEventListener('pointermove', e => {
+    if (press) { const a = local(e); if (Math.hypot(a[0] - port.pressAt[0], a[1] - port.pressAt[1]) > 8) unpress(); }
     if (gesture?.id === e.pointerId) {
       const list = e.getCoalescedEvents?.(); (list?.length ? list : [e]).forEach(move); return frame();
     }
@@ -225,13 +236,14 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     place();
   });
   const up = e => {
+    unpress();
     if (e.pointerType === 'pen') penDown = false;
     if (gesture?.id === e.pointerId) { fingers.delete(e.pointerId); if (e.type === 'pointercancel') cancel(); else { move(e); finish(); } return; }
     if (!fingers.delete(e.pointerId) || !nav) return;
     if (fingers.size) { nav.n = fingers.size; return; }
     const n = nav; nav = null;
     if (!n.moved && performance.now() - n.t < 350 && e.type === 'pointerup') {
-      if (n.max === 2) step(undo, redo); else if (n.max === 3) step(redo, undo); else tap(local(e));
+      if (n.max === 2) step(undo, redo); else if (n.max === 3) step(redo, undo); else tap(local(e), n.was);
     } else if (n.max === 1 && performance.now() - n.last < 60) glide(n.vx, n.vy);
   };
   port.addEventListener('pointerup', up); port.addEventListener('pointercancel', up);
@@ -251,12 +263,13 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }, { passive: false });
   function zoomAt(x, y, f) { const wx = x / view.z + view.x, wy = y / view.z + view.y; view.z = Math.max(0.3, Math.min(8, view.z * f)); view.x = wx - x / view.z; view.y = wy - y / view.z; place(); }
 
-  function tap(pt) { // a finger tap that is not drawing
+  function tap(pt, was) { // a finger tap that is not drawing
     const i = pageAt(...pt, true); if (i == null) return deselect();
     const [x, y] = toPage(i, ...pt), near = visible(pages[i]).filter(s => s.t === 's' && Ink.touches(s, x, y, 5 / view.z));
     const tape = near.findLast(s => s.tool === 'tape');
     if (tape) { revealed.has(tape.id) ? revealed.delete(tape.id) : revealed.add(tape.id); return repaint(pages[i].id); }
     if (play && near.length) return seekTo(near.at(-1).z);
+    if (prefs.tool === 'text' && !sel) return was || textAt(i, x, y); // the tap that closes one text box does not open another
     deselect();
   }
   const visible = p => { const hid = new Set(note.layers.filter(l => l.hidden).map(l => l.id)); return p.items.filter(i => !hid.has(i.l)); };
@@ -499,14 +512,56 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (t === 'eraser') opts.push(['stroke', 'pixel'].map(k => h('button', { class: 'chip', 'aria-pressed': prefs.eraser === k, onclick: () => { prefs.eraser = k; savePrefs(); updateBar(); } }, k === 'stroke' ? 'Whole stroke' : 'Precise')),
       [7, 12, 24].map(w => h('button', { class: 'size', 'aria-label': `Eraser size ${w}`, 'aria-pressed': prefs.eraserSize === w, onclick: () => { prefs.eraserSize = w; savePrefs(); updateBar(); } }, h('em', { style: { width: w * 0.8 + 4 + 'px', height: w * 0.8 + 4 + 'px' } }))));
     setKids(bar, h('div', { class: 'group' }, tool('pen', 'pen', 'Pen'), tool('pencil', 'pencil', 'Pencil (tilt to shade)'), tool('hl', 'hl', 'Highlighter'), tool('eraser', 'eraser', 'Eraser'), tool('lasso', 'lasso', 'Select'), tool('text', 'text', 'Text'), tool('tape', 'tape', 'Study tape'),
-      btn('image', 'Insert image', addImage), btn('ruler', 'Ruler', toggleRuler, { 'aria-pressed': !!ruler }), btn('hand', fingerDraws() ? 'Finger draws. Tap to make it scroll' : 'Finger scrolls. Tap to make it draw', () => { prefs.finger = !fingerDraws(); savePrefs(); updateBar(); toast(prefs.finger ? 'Finger draws. Use two fingers to scroll' : 'Finger scrolls. Only Pencil draws'); }, { 'aria-pressed': fingerDraws() })),
+      btn('image', 'Insert image', addImage), btn('ruler', 'Ruler', toggleRuler, { 'aria-pressed': !!ruler })),
       h('div', { class: 'group opts' }, opts.flat()), clipboard.length ? h('button', { class: 'chip', onclick: () => paste(place.cur, clipboard) }, 'Paste') : '');
   }
+  // ---------- pasting from other apps ----------
+  function pasteMenu(e) {
+    const pt = local(e), i = pageAt(...pt, true); if (i == null) return;
+    const at = [pages[i].id, ...toPage(i, ...pt)], rows = 1 + (clipboard.length > 0);
+    menu({ getBoundingClientRect: () => ({ right: e.clientX + 100, bottom: e.clientY - 42 * rows - (e.pointerType === 'mouse' ? 0 : 44) }) }, [
+      ['paste', 'Paste', () => insert(readClipboard(), ...at)],
+      clipboard.length && ['copy', 'Paste copied ink', () => paste(pages.findIndex(p => p.id === at[0]), clipboard)]]);
+  }
+  async function insert(from, pid, x, y) {
+    let got; try { got = await from; } catch (e) { return toast(e.name === 'NotAllowedError' ? 'Nothing was pasted. Tap Paste again when your iPad asks.' : e.message || 'Could not paste'); }
+    if (closed) return; if (!got) return toast('There is no text or picture to paste. Copy something first.');
+    try { await (got.image ? insertImage(got.image, pid, x, y) : insertText(got.text, pid, x, y)); } catch (e) { toast(e.message || 'Could not paste'); }
+  }
+  function put(pid, it) { // add one thing and select it, so it can be moved or resized at once
+    const i = pages.findIndex(p => p.id === pid); if (i < 0 || closed) return; commitText(); deselect();
+    if (it.asset && !note.assets.includes(it.asset)) note.assets.push(it.asset);
+    apply({ pid, remove: [], add: [it] }); select(i, [pages[i].items.find(a => a.id === it.id)]);
+  }
+  async function insertImage(file, pid, x, y) {
+    const im = await importImage(file), p = pages.find(q => q.id === pid); if (!p) return;
+    const s = Math.min(1, p.w * 0.6 / im.w, p.h * 0.6 / im.h), w = r2(im.w * s), hh = r2(im.h * s), fit = (v, size, max) => r2(Math.max(0, Math.min(max - size, v)));
+    put(pid, { id: uid(), t: 'i', asset: im.asset, x: fit(x - w / 2, w, p.w), y: fit(y - hh / 2, hh, p.h), w, h: hh, l: layer, z: stamp() });
+  }
+  async function insertText(text, pid, x, y) {
+    const p = pages.find(q => q.id === pid); if (!p) return; const o = prefs.text, M = 36, size = p.w < 300 ? Math.min(o.w, 10) : o.w;
+    const box = (t, bx, by, w) => ({ id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, c: o.c, bold: o.bold, l: layer, z: stamp() }), tall = it => Ink.bounds(it).h;
+    x = Math.max(8, Math.min(x, p.w - Math.min(260, p.w - 16) - 8)); let it = box(text, x, 0, Math.min(440, p.w - x - 8)), hh = tall(it);
+    const wide = Math.max(...Ink.layout(it).lines.flatMap(l => l.segs.map(s => s.x + s.w - it.x))); it = { ...it, w: r2(Math.min(it.w, Math.max(60, wide + 12))) }; // no wider than its text
+    if (hh <= p.h - 16) return put(pid, { ...it, y: r2(Math.max(8, Math.min(y, p.h - hh - 8))) });
+    // Too long for a box here: use the full width and carry on over new pages.
+    const full = t => box(t, M, M, p.w - 2 * M), parts = [];
+    while (text) {
+      let lo = 1, hi = text.length; while (lo < hi) { const m = Math.ceil((lo + hi) / 2); tall(full(text.slice(0, m))) <= p.h - 2 * M ? lo = m : hi = m - 1; }
+      if (lo < text.length) { const cut = Math.max(text.lastIndexOf('\n', lo), text.lastIndexOf(' ', lo)); if (cut > lo * 0.6) lo = cut; }
+      parts.push(text.slice(0, lo)); text = text.slice(lo).replace(/^\s+/, '');
+    }
+    const i = pages.findIndex(q => q.id === pid), blank = p.bg ? { tpl: 'blank' } : { tpl: p.tpl, paper: p.paper };
+    const more = parts.slice(p.items.length ? 0 : 1).map(t => Store.newPage({ w: p.w, h: p.h, ...blank, items: [{ ...full(t), u: stamp() }] }));
+    if (!p.items.length) apply({ pid, remove: [], add: [full(parts[0])] });
+    if (more.length) { await Store.addPages(note, more, i + 1); touched = true; await reload(); if (parts.length === more.length) jump(i + 1); }
+    toast(`Pasted over ${parts.length} pages`);
+  }
+
   async function addImage() {
     const [file] = await pickFile('image/*'); if (!file) return;
     try {
-      const im = await importImage(file), p = pages[place.cur], s = Math.min(1, p.w * 0.6 / im.w, p.h * 0.6 / im.h), w = r2(im.w * s), hh = r2(im.h * s), [cx, cy] = toPage(place.cur, vw / 2, vh / 2);
-      paste(place.cur, [{ id: uid(), t: 'i', asset: im.asset, x: r2(cx - w / 2), y: r2(cy - hh / 2), w, h: hh, l: layer, z: stamp() }]);
+      await insertImage(file, pages[place.cur].id, ...toPage(place.cur, vw / 2, vh / 2));
     } catch (e) { toast(e.message); }
   }
 
@@ -614,15 +669,19 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const onKey = e => {
     if (e.target.closest('input,textarea,dialog') || document.querySelector('dialog')) return; const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
     if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? step(redo, undo) : step(undo, redo); }
-    else if (mod && k === 'c' && sel) { clipboard = structuredClone(sel.items); updateBar(); } else if (mod && k === 'v' && clipboard.length) paste(place.cur, clipboard);
+    else if (mod && k === 'c' && sel) { clipboard = structuredClone(sel.items); updateBar(); } else if (mod && k === 'v' && clipboard.length) { e.preventDefault(); paste(place.cur, clipboard); }
     else if (!mod && (k === 'backspace' || k === 'delete') && sel) { e.preventDefault(); removeSelection(); }
     else if (!mod && { p: 1, h: 1, e: 1, l: 1, t: 1 }[k]) setTool({ p: 'pen', h: 'hl', e: 'eraser', l: 'lasso', t: 'text' }[k]);
   };
-  document.addEventListener('keydown', onKey); Store.events.addEventListener('remote-change', onRemote); Store.events.addEventListener('recording', onRec);
+  const onPaste = e => { // a keyboard's Command-V
+    if (e.defaultPrevented || e.target.closest?.('input,textarea,dialog') || document.querySelector('dialog')) return;
+    e.preventDefault(); const i = place.cur; insert(Promise.resolve(fromEvent(e.clipboardData)), pages[i].id, ...toPage(i, vw / 2, vh / 3));
+  };
+  document.addEventListener('paste', onPaste); document.addEventListener('keydown', onKey); Store.events.addEventListener('remote-change', onRemote); Store.events.addEventListener('recording', onRec);
   async function close() {
     if (closed) return; if (gesture) cancel(); commitText(); closed = true; stopPlay();
     if (Audio.recording()) await Audio.stop().catch(() => toast('The recording could not be saved'));
-    ro.disconnect(); document.removeEventListener('keydown', onKey); Store.events.removeEventListener('remote-change', onRemote); Store.events.removeEventListener('recording', onRec);
+    ro.disconnect(); unpress(); document.querySelector('.menu')?.remove(); document.removeEventListener('paste', onPaste); document.removeEventListener('keydown', onKey); Store.events.removeEventListener('remote-change', onRemote); Store.events.removeEventListener('recording', onRec);
     mounted.forEach(v => { v.bg.width = v.ink.width = 0; }); live.width = 0;
     if (touched) await Store.del('thumbs', note.id).catch(() => {});
     Sync.setOpenNote(null); onClose();

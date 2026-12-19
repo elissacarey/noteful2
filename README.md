@@ -28,9 +28,17 @@ _Trash/                       PDFs of notes in the trash
 
 In Noteful, export your notes as an archive. In this app, open a folder (or stay at the top level), tap **Import** and choose the `.zip`, or a single `.noteful` file. Folders, page order, layers, bookmarks, outlines, recordings and typed text carry over, and ink stays editable. Importing the same archive again adds nothing twice. The first backup of a large library can take several hours, because GitHub limits how quickly files can be added: leave the app open, and it carries on where it stopped.
 
+## Pencil and fingers
+
+Only Apple Pencil (or a mouse) writes, erases and selects. One finger moves the page and two fingers zoom. Tap with two fingers to undo, three to redo.
+
 ## Arrange folders
 
 Press a folder for a moment, then drag it, in the sidebar or under **My notes**. Drop it between two folders to reorder, or onto a folder to put it inside. To take it out again, drop it on **My notes**. The folder's menu has **Move up**, **Move down** and **Move** as well. Folders you have not arranged are listed by name.
+
+## Paste from another app or your computer
+
+Inside a note, press and hold a finger where you want it, then tap **Paste**. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
 
 ## Scribble to delete
 
