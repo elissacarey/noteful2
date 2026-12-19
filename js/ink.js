@@ -189,7 +189,7 @@ export function drawItems(g, items, layers, opts = {}) {
 export function ruling(p) {
   const lines = [], dots = [], dark = p.paper === 'dark', c = dark ? '#43474f' : '#c9d6e8', red = dark ? '#7a4a4a' : '#eab0b0';
   const step = p.tpl === 'lined' || p.tpl === 'cornell' ? 24 : 18, { w, h } = p;
-  if (p.tpl === 'lined') { for (let y = 72; y < h - 20; y += step) lines.push([0, y, w, y, c]); lines.push([64, 0, 64, h, red]); }
+  if (p.tpl === 'lined') for (let y = 72; y < h - 20; y += step) lines.push([0, y, w, y, c]);
   if (p.tpl === 'grid') { for (let y = step; y < h; y += step) lines.push([0, y, w, y, c]); for (let x = step; x < w; x += step) lines.push([x, 0, x, h, c]); }
   if (p.tpl === 'dotted') for (let y = step; y < h; y += step) for (let x = step; x < w; x += step) dots.push([x, y]);
   if (p.tpl === 'cornell') {
