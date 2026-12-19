@@ -46,6 +46,10 @@ Inside a note, press and hold a finger where you want it, then tap **Paste**. Te
 
 Inside a note, open the **More** menu and choose **Start new section**. A lined page with a clear space at the top for a heading is added after the page you are on, whatever paper the note uses. **New section** under the last page adds one at the end.
 
+## Delete a page
+
+Inside a note, tap the trash button at the top to delete the page you are on, or the one under any page in the **Pages** list. Tap **Undo** in the message that appears to bring it back.
+
 ## Scribble to delete
 
 With the pen or pencil, scribble back and forth over writing (at least four strokes, in any direction; six for a single letter), then rest the tip for a moment (0.15 seconds) before lifting. The writing under the scribble disappears. Undo brings it back. The highlighter never deletes.

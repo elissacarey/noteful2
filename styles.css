@@ -54,3 +54,4 @@ dialog{border:0;border-radius:16px;background:var(--bg);color:var(--text);paddin
 @media(max-width:760px){.sidebar{position:fixed;z-index:20;top:0;bottom:0;left:0;transform:translateX(-101%);transition:transform .2s}.nav-open .sidebar{transform:none}.nav-open .scrim{display:block;position:fixed;inset:0;background:#0005;z-index:19}.burger{display:inline-flex}#search{width:100%}.main{padding-left:14px;padding-right:14px}.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.panel{position:absolute;right:0;top:0;bottom:0;z-index:5}.work{position:relative}.top{overflow-x:auto}.pageno{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .spot{position:absolute;border:2.5px solid #2f6fed;background:#2f6fed22;border-radius:8px;pointer-events:none;animation:spot 2.6s forwards}@keyframes spot{70%{opacity:1}to{opacity:0}}
+@media(max-width:560px){.editor .top [aria-label="Delete this page"]{display:none}}

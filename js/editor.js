@@ -41,7 +41,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const uBtn = btn('undo', 'Undo', () => step(undo, redo)), rBtn = btn('redo', 'Redo', () => step(redo, undo));
   const recBtn = btn('mic', 'Record audio', toggleRecord), pageNo = h('span', { class: 'pageno' });
   const head = h('header', { class: 'top' }, btn('back', 'Back to library', close), uBtn, rBtn, title, pageNo, syncBadge(),
-    recBtn, btn('search', 'Search in note', searchNote), btn('pages', 'Pages', () => panel('pages')), btn('layers', 'Layers', () => panel('layers')),
+    recBtn, btn('search', 'Search in note', searchNote), btn('pages', 'Pages', () => panel('pages')), btn('trash', 'Delete this page', () => askDelete(place.cur)), btn('layers', 'Layers', () => panel('layers')),
     btn('share', 'Export PDF', () => exportNote(note)), btn('more', 'More', e => moreMenu(e.currentTarget)));
   const el = h('div', { class: 'editor' }, head, bar, h('div', { class: 'work' }, port, side), player);
   setKids(root, el);
@@ -600,6 +600,12 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   async function insertPage(at, as) { const s = pages[Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, ...(s.bg ? { tpl: 'blank' } : { tpl: s.tpl, paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
   /** Lined paper with a clear space at the top for a heading, whatever paper the note uses. */
   const newSection = at => insertPage(at, { tpl: 'lined' });
+  /** The delete buttons are easy to hit by accident, so a page with something on it is only deleted after a question. */
+  async function askDelete(i) {
+    const p = pages[i]; if (!p) return;
+    if (pages.length > 1 && (p.items.length || p.bg) && !await confirmBox('Delete page?', `Page ${i + 1} and everything on it will be removed from this note.`, 'Delete', true)) return;
+    const at = pages.findIndex(q => q.id === p.id); if (at >= 0 && !closed) await deletePage(at);
+  }
   async function deletePage(i) {
     if (pages.length === 1) return toast('A note needs at least one page');
     const p = structuredClone(pages[i]); await Store.removePage(note, p.id); touched = true; await reload();
@@ -637,7 +643,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const cards = outline ? shown.map(({ p, i }) => h('button', { class: 'entry' + (i === place.cur ? ' on' : ''), onclick: () => jump(i) }, h('span', {}, p.ot), h('small', {}, String(i + 1)))) : shown.map(({ p, i }) => {
       const c = h('canvas'); c.width = 220; c.height = Math.round(220 * p.h / p.w);
       const card = h('div', { class: 'thumb' + (i === place.cur ? ' on' : '') }, h('button', { class: 'pic', 'aria-label': `Go to page ${i + 1}`, onclick: () => jump(i) }, c),
-        h('div', { class: 'row' }, h('span', { class: 'label' }, p.ot ? `${i + 1}  ${p.ot}` : String(i + 1)), btn('bookmark', p.bm ? 'Remove bookmark' : 'Bookmark', () => setPage(p, { bm: !p.bm }), { class: 'icon' + (p.bm ? ' marked' : '') }),
+        h('div', { class: 'row' }, h('span', { class: 'label' }, p.ot ? `${i + 1}  ${p.ot}` : String(i + 1)), btn('bookmark', p.bm ? 'Remove bookmark' : 'Bookmark', () => setPage(p, { bm: !p.bm }), { class: 'icon' + (p.bm ? ' marked' : '') }), btn('trash', `Delete page ${i + 1}`, () => askDelete(i)),
           btn('more', 'Page options', e => menu(e.currentTarget, [
             ['text', p.ot ? 'Edit title' : 'Add title', () => rename(p)], ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['plus', 'Add page after', () => insertPage(i + 1)], ['note', 'Start new section after', () => newSection(i + 1)],
             ['copy', 'Duplicate', async () => { await Store.addPages(note, [{ ...structuredClone(p), id: uid(), mu: stamp(), dead: {}, items: p.items.map(x => ({ ...structuredClone(x), id: uid() })) }], i + 1); touched = true; reload(); }],
