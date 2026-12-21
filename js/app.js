@@ -206,7 +206,7 @@ async function exportNote(n) {
 }
 async function edit(n, pageId, spot) {
   if (editor) return; editor = true; document.body.classList.remove('nav-open');
-  try { editor = await openEditor(root, n, { pageId, spot, exportNote, syncBadge, onClose: () => { editor = null; library(); } }); }
+  try { editor = await openEditor(root, n, { pageId, spot, exportNote, syncBadge, onClose: () => { editor = null; library(); setTimeout(applyUpdate, 500); } }); }
   catch (e) { console.error(e); editor = null; toast(`Could not open the note: ${e.message}`); library(); }
 }
 
@@ -259,9 +259,19 @@ async function start() {
   await Audio.salvage().catch(console.error); await library(); await Sync.init(); Store.emit('sync'); await Hand.init();
   if ('serviceWorker' in navigator && location.protocol === 'https:') offline().catch(e => { console.error('Offline setup failed:', e); toast('Could not set up offline use. The app will try again next time it opens'); });
 }
+/** A new version of the app waits here until switching to it cannot interrupt anything. */
+let update = null;
+const calm = () => !editor && !dragging() && !document.querySelector('dialog[open],.menu') && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+function applyUpdate() {
+  if (!update || !calm()) return; const w = update; update = null;
+  navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); w.postMessage('activate');
+}
 async function offline() {
-    const reg = await navigator.serviceWorker.register('./sw.js'), offer = w => toast('An update is ready', { label: 'Reload', run: () => { w.postMessage('activate'); navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); } });
-    if (reg.waiting) offer(reg.waiting);
-    reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); }); });
+  const reg = await navigator.serviceWorker.register('./sw.js'), ready = w => { update = w; applyUpdate(); };
+  if (reg.waiting && navigator.serviceWorker.controller) ready(reg.waiting);
+  reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) ready(w); }); });
+  // An app on the Home Screen can stay open for days, so look again whenever it comes back.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { reg.update().catch(() => {}); applyUpdate(); } });
+  setInterval(applyUpdate, 3000);
 }
 start().catch(e => { console.error(e); setKids(root, h('div', { class: 'empty full' }, h('b', {}, 'Noteful2 could not start'), h('p', {}, e.message), h('button', { onclick: () => location.reload() }, 'Try again'))); });
