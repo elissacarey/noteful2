@@ -277,8 +277,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (play && near.length) return seekTo(near.at(-1).z);
     if (!sel) { // a finger opens typed text for editing and picks up a picture or screenshot to move or resize
       const hit = visible(pages[i]).findLast(t => { if (t.t !== 't' && t.t !== 'i') return false; const b = Ink.bounds(t); return x > b.x - 4 && x < b.x + b.w + 4 && y > b.y - 4 && y < b.y + b.h + 4; });
-      if (hit?.t === 't') return editText(i, hit);
-      if (hit) return select(i, [hit]);
+      if (hit) return select(i, [hit]); // drag it anywhere to move it; tap it again to edit text
     }
     if (prefs.tool === 'text' && !sel) return was || textAt(i, x, y); // the tap that closes one text box does not open another
     deselect();
@@ -399,7 +398,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   function finish() {
     const g = gesture; gesture = null; clearTimeout(g.timer); clearTimeout(g.restTimer); const moved = Math.hypot(...['x', 'y'].map((k, i) => toPage(g.i, ...g.start)[i] - (g.poly || [[g.x, g.y]]).at(-1)[i]));
-    if (g.sel) return endSelection();
+    if (g.sel) return endSelection(g);
     if (g.s) {
       if (g.tool === 'tape' && Math.hypot(g.s.p[3] - g.s.p[0], g.s.p[4] - g.s.p[1]) < 5) { endLive(); return tap(g.start); }
       if (g.wiped) { wipe(g); return endLive(); }
@@ -448,7 +447,9 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const act = (name, label, fn) => h('button', { onclick: fn }, icon(name, 18), label);
     setKids(selbar, 
       h('button', { onclick: e => { const row = h('div', { class: 'swatches' }, COLORS.map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': `Color ${c}`, onclick: () => replace(sel.items.map(x => x.t === 'i' ? x : { ...x, c, ...(x.fill && { fill: c }), ...(x.rs && { rs: x.rs.map(({ c: _, ...r }) => r) }) })) }))); setKids(selbar, row); } }, 'Color'),
-      act('copy', 'Copy', () => { clipboard = structuredClone(sel.items); toast('Copied'); deselect(); updateBar(); }),
+      act('copy', 'Copy', () => {
+        const words = sel.items.filter(x => x.t === 't').map(x => x.text).join('\n\n'); if (words) navigator.clipboard?.writeText(words).catch(() => {}); // so it can be pasted in other apps too
+        clipboard = structuredClone(sel.items); toast('Copied'); deselect(); updateBar(); }),
       act('copy', 'Duplicate', () => { const items = sel.items; const i2 = sel.i; deselect(); paste(i2, items, 14); }),
       note.layers.length > 1 && act('layers', 'Layer', e => menu(e.currentTarget, note.layers.map(l => ['layers', l.name, () => replace(sel.items.map(x => ({ ...x, l: l.id })))]))),
       sel.items.length === 1 && sel.items[0].t === 't' ? act('text', 'Edit', () => { const s = sel; deselect(); editText(s.i, s.items[0]); }) : '',
@@ -458,7 +459,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function removeSelection() { if (!sel) return; const s = sel; deselect(); apply({ pid: s.pid, remove: s.items, add: [] }); }
   function replace(next) { const s = sel; sel = null; apply({ pid: s.pid, remove: s.items, add: next }); select(s.i, next.map(n => pages[s.i].items.find(x => x.id === n.id))); }
   function deselect() { if (!sel) return; const pid = sel.pid; sel = null; selbar.hidden = true; repaint(pid); drawOverlay(); }
-  const selBox = () => { const { box: b, f } = sel; return { x: b.x * f.s + f.x, y: b.y * f.s + f.y, w: b.w * f.s, h: b.h * f.s }; };
+  const selBox = () => { if (sel.wide) return Ink.bounds({ ...sel.items[0], w: sel.wide }); const { box: b, f } = sel; return { x: b.x * f.s + f.x, y: b.y * f.s + f.y, w: b.w * f.s, h: b.h * f.s }; };
   function placeSelbar() {
     if (!sel) return; const b = selBox(), p = pages[sel.i]; const x = (b.x + left(p) - view.x) * view.z, y = (b.y + tops[sel.i] - view.y) * view.z;
     selbar.style.left = Math.max(6, Math.min(vw - selbar.offsetWidth - 6, x)) + 'px'; selbar.style.top = Math.max(6, Math.min(vh - 50, y > 60 ? y - 54 : y + b.h * view.z + 14)) + 'px';
@@ -472,12 +473,22 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function moveSelection(pt) {
     const [x, y] = toPage(sel.i, ...pt), g = gesture, b = sel.box;
     if (g.sel === 'move') sel.f = { x: x - g.x, y: y - g.y, s: 1 };
+    else if (sel.items.length === 1 && sel.items[0].t === 't') sel.wide = r2(Math.max(40, Math.min(pages[sel.i].w - sel.items[0].x, x - sel.items[0].x))); // the corner sets a text box's width; its size stays
     else { const s = Math.max(0.1, Math.hypot(x - b.x, y - b.y) / Math.hypot(b.w, b.h)); sel.f = { s, x: b.x * (1 - s), y: b.y * (1 - s) }; }
     placeSelbar();
   }
-  function endSelection() { const f = sel.f; if (Math.abs(f.x) + Math.abs(f.y) < 0.5 && f.s === 1) return endLive(); replace(sel.items.map(i => Ink.transform(i, f))); }
+  function endSelection(g) {
+    const f = sel.f, one = sel.items.length === 1 ? sel.items[0] : null;
+    if (sel.wide) { const w = sel.wide; sel.wide = 0; if (w !== one.w) return replace([{ ...one, w }]); return endLive(); }
+    if (Math.abs(f.x) + Math.abs(f.y) < 0.5 && f.s === 1) {
+      // A tap on selected text, without moving it, opens it for editing.
+      if (g?.sel === 'move' && one?.t === 't' && g.type !== 'mouse') { const i = sel.i; deselect(); endLive(); return editText(i, one); }
+      return endLive();
+    }
+    replace(sel.items.map(i => Ink.transform(i, f)));
+  }
   function drawOverlay() {
-    clearLive(); if (!sel) return; const { f } = sel; onPage(sel.i); lg.save(); lg.translate(f.x, f.y); lg.scale(f.s, f.s); Ink.drawItems(lg, sel.items, note.layers); lg.restore();
+    clearLive(); if (!sel) return; const { f } = sel; onPage(sel.i); lg.save(); lg.translate(f.x, f.y); lg.scale(f.s, f.s); Ink.drawItems(lg, sel.wide ? [{ ...sel.items[0], w: sel.wide }] : sel.items, note.layers); lg.restore();
     const b = selBox(); dashed(() => lg.rect(b.x, b.y, b.w, b.h)); lg.fillStyle = '#2f6fed'; lg.beginPath(); lg.arc(b.x + b.w, b.y + b.h, 7 / view.z, 0, 7); lg.fill(); placeSelbar();
   }
   function paste(i, items, off = 0) {

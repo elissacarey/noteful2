@@ -60,7 +60,7 @@ Inside a note, tap the trash button at the top to delete the page you are on, or
 
 ## Edit and arrange text and pictures
 
-Tap typed or pasted text with your finger to edit it. While editing, drag the round handle at its top left to move it, and the one on its right to make it wider or narrower. Tap a picture or screenshot with your finger to select it: drag it to move it, and drag the dot at its corner to resize it. Pasted text is size 10.
+Tap typed or pasted text with your finger to select it. Drag it from anywhere to move it, and drag the dot at its corner to make it wider or narrower. Tap it again, or tap **Edit**, to change the words: there the iPad's own selection works, so you can select part of the text to copy, cut or delete. **Copy** and **Delete** in the bar above work on the whole box. Tap a picture or screenshot with your finger to select it: drag it to move it, and drag the dot at its corner to resize it. Pasted text is size 10.
 
 ## Scribble to delete
 
