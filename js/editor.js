@@ -191,12 +191,15 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   port.addEventListener('touchstart', stopTouch, { passive: false }); port.addEventListener('touchmove', stopTouch, { passive: false });
   port.addEventListener('contextmenu', e => { e.preventDefault(); if (e.button === 2 && !e.target.closest('textarea,button')) pasteMenu(e); });
   let press = 0;
-  const unpress = () => { clearTimeout(press); press = 0; };
+  const ring = h('div', { class: 'holdring', hidden: true });
+  const unpress = () => { clearTimeout(press); clearTimeout(ring.t); press = 0; ring.hidden = true; };
   /** Press and hold without moving: offer to paste there. */
   function startPress(e, pt) {
-    unpress(); if (e.pointerType === 'touch' && Math.max(e.width, e.height) > 80) return; // a palm
-    port.pressAt = pt;
-    press = setTimeout(() => { press = 0; if (penDown && e.pointerType === 'touch' || gesture?.sel) return; if (gesture) cancel(); fingers.clear(); nav = null; pasteMenu(e); }, 500);
+    unpress(); port.pressAt = pt; // a resting palm never gets here: touches are ignored while the pen is down
+    // A ring fills in while the finger stays still, so it is clear that holding works.
+    if (!port.contains(ring)) port.append(ring);
+    Object.assign(ring.style, { left: pt[0] + 'px', top: pt[1] + 'px' }); ring.t = setTimeout(() => { ring.hidden = false; ring.style.animation = 'none'; void ring.offsetWidth; ring.style.animation = ''; }, 120);
+    press = setTimeout(() => { press = 0; ring.hidden = true; if (penDown && e.pointerType === 'touch' || gesture?.sel) return; if (gesture) cancel(); fingers.clear(); nav = null; pasteMenu(e); }, 500);
   }
   port.addEventListener('pointerdown', e => {
     if (e.target.closest('textarea,button,.ruler,.selbar')) return;
@@ -219,7 +222,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     port.setPointerCapture(e.pointerId); begin(e, pt);
   });
   port.addEventListener('pointermove', e => {
-    if (press) { const a = local(e); if (Math.hypot(a[0] - port.pressAt[0], a[1] - port.pressAt[1]) > 8) unpress(); }
+    if (press) { const a = local(e); if (Math.hypot(a[0] - port.pressAt[0], a[1] - port.pressAt[1]) > 16) unpress(); } // a held finger drifts a little
     if (gesture?.id === e.pointerId) {
       const list = e.getCoalescedEvents?.(); (list?.length ? list : [e]).forEach(move); return frame();
     }
@@ -228,7 +231,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const mid = () => [pts.reduce((s, p) => s + p.x, 0) / pts.length, pts.reduce((s, p) => s + p.y, 0) / pts.length];
     const spread = () => pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0;
     const a = mid(), da = spread(); f.x = pt[0]; f.y = pt[1]; const b = mid(), db = spread();
-    if (!nav.moved && Math.hypot(f.x - f.sx, f.y - f.sy) < 8) { f.x = f.sx; f.y = f.sy; return; }
+    if (!nav.moved && Math.hypot(f.x - f.sx, f.y - f.sy) < (press ? 16 : 8)) { f.x = f.sx; f.y = f.sy; return; }
     nav.moved = true;
     const wx = a[0] / view.z + view.x, wy = a[1] / view.z + view.y;
     if (da > 20 && db > 20) view.z = Math.max(0.3, Math.min(8, view.z * db / da));
@@ -276,7 +279,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   const visible = p => { const hid = new Set(note.layers.filter(l => l.hidden).map(l => l.id)); return p.items.filter(i => !hid.has(i.l)); };
   const factor = (e, tool) => {
-    if (e.pointerType !== 'pen') return 1;
+    if (e.pointerType !== 'pen' || tool === 'pen') return 1; // the pen lays down an even line, like a gel pen; pencil and highlighter follow pressure
     const pr = 0.35 + 1.3 * Math.pow(e.pressure || 0.01, 0.9);
     if (tool !== 'pencil') return pr;
     const alt = e.altitudeAngle ?? Math.PI / 2 - Math.hypot(e.tiltX || 0, e.tiltY || 0) * Math.PI / 180;
@@ -328,10 +331,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
         g.guess = false;
       }
       if (n && Math.hypot(x - s[n - 3], y - s[n - 2]) < 0.7 / view.z) {
-        if (on && !was) { g.on[k - 1] = true; s[n - 1] = r2(f * 0.8); g.drawn = Math.min(g.drawn, k - 1); }
+        if (on && !was) { g.on[k - 1] = true; s[n - 1] = r2(g.tool === 'pen' ? f : f * 0.8); g.drawn = Math.min(g.drawn, k - 1); }
         return;
       }
-      s.push(r2(x), r2(y), r2(was ? s[n - 1] * 0.6 + f * 0.4 : f * 0.8)); g.on.push(on);
+      s.push(r2(x), r2(y), r2(was ? s[n - 1] * 0.6 + f * 0.4 : g.tool === 'pen' ? f : f * 0.8)); g.on.push(on);
       if (!g.edge) {
         if (!g.hold || Math.hypot(pt[0] - g.hold[0], pt[1] - g.hold[1]) > 4) { g.hold = pt; clearTimeout(g.timer); g.timer = setTimeout(() => snap(g), 550); }
         // A scribble only needs a short rest, and the tip may drift a little.
@@ -681,7 +684,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     for (const q of everywhere ? pages.filter(x => !x.bg) : [p]) await setPage(q, patch);
   }
   function moreMenu(a) {
-    menu(a, [['up', 'Add page above this one', () => insertPage(place.cur, {}, true)], ['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Start new section', () => newSection(place.cur + 1)], ['file', 'Insert PDF after this page', () => importInto(place.cur + 1)], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
+    menu(a, [['paste', 'Paste', () => { const i = place.cur; insert(readClipboard(), pages[i].id, ...toPage(i, vw / 2, vh / 3)); }],['up', 'Add page above this one', () => insertPage(place.cur, {}, true)], ['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Start new section', () => newSection(place.cur + 1)], ['file', 'Insert PDF after this page', () => importInto(place.cur + 1)], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
       ['mic', `Recordings (${note.recordings.length})`, recordings], ['pen', prefs.snap ? 'Turn off shape snapping' : 'Turn on shape snapping', () => { prefs.snap = !prefs.snap; savePrefs(); toast(prefs.snap ? 'Draw a shape and hold still to tidy it' : 'Shape snapping is off'); }],
       ['search', 'Fit page width', () => { view.z = fitZoom(); view.x = -vw / view.z / 2; place(); }], ['pen', 'Pencil touch', () => menu(a, Object.entries(TOUCH).map(([k, [, label]]) => ['pen', (prefs.touch || 'normal') === k ? `${label} ✓` : label, () => { prefs.touch = k; savePrefs(); }]))], ['cloud', 'Sync now', () => Sync.config() ? Sync.syncNow() : toast('Connect GitHub in the library settings first')]]);
   }

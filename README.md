@@ -30,7 +30,7 @@ In Noteful, export your notes as an archive. In this app, open a folder (or stay
 
 ## Pencil and fingers
 
-Only Apple Pencil (or a mouse) writes, erases and selects. One finger moves the page and two fingers zoom. Tap with two fingers to undo, three to redo.
+Only Apple Pencil (or a mouse) writes, erases and selects. The pen draws an even line however hard you press; the pencil and highlighter follow your pressure. One finger moves the page and two fingers zoom. Tap with two fingers to undo, three to redo.
 
 Very light Pencil contact leaves no ink, so brushing the page between letters does not add stray marks. To change how hard you need to press, open a note's **More** menu and choose **Pencil touch**.
 
@@ -40,7 +40,7 @@ Press a folder for a moment, then drag it, in the sidebar or under **My notes**.
 
 ## Paste from another app or your computer
 
-Inside a note, press and hold a finger where you want it, then tap **Paste**. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
+Inside a note, press and hold a finger where you want it until a ring closes around it, then tap **Paste**. You can also choose **Paste** from the **More** menu. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
 
 ## Add pages and sections
 
