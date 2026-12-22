@@ -54,6 +54,9 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     docH = y + 70; docW = Math.max(...pages.map(p => p.w));
   }
   const left = p => -p.w / 2;
+  /** On lined paper, the top of a text box that puts its first line just above a ruled line. */
+  const ruled = p => !p.bg && (p.tpl === 'lined' || p.tpl === 'full');
+  const onRule = (p, it) => { if (!ruled(p) || !it.lh) return it.y; const top = p.tpl === 'lined' ? 72 : 24, base = it.size * 0.92 + 3, k = Math.max(0, Math.round((it.y + base - top) / 24)); return r2(top + k * 24 - base); };
   const fitZoom = () => Math.min(2.5, (vw - 24) / docW);
   function clamp() {
     view.z = Math.max(Math.min(0.3, fitZoom()), Math.min(8, view.z));
@@ -177,8 +180,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function step(from, to) {
     if (gesture) return;
     const op = from.pop(); if (!op) return; deselect();
-    const p = pages.find(x => x.id === op.pid);
-    if (p) { to.push({ pid: op.pid, remove: op.add, add: op.remove }); apply(to.at(-1) && { pid: op.pid, remove: op.add, add: op.remove }, false); jumpIfHidden(p.id); }
+    const flip = o => ({ pid: o.pid, remove: o.add, add: o.remove }), back = flip(op); if (op.also) back.also = op.also.map(flip);
+    to.push(back);
+    for (const o of [op, ...(op.also || [])]) if (pages.some(x => x.id === o.pid)) apply(flip(o), false); // a move between pages changes two
+    if (pages.some(x => x.id === op.pid)) jumpIfHidden((op.also?.[0] || op).pid);
     updateBar();
   }
   function jumpIfHidden(pid) { const i = pages.findIndex(p => p.id === pid); if (tops[i] + pages[i].h < view.y || tops[i] > view.y + vh / view.z) jump(i); }
@@ -473,12 +478,18 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   function beginSelection(e, pt) {
     const [x, y] = toPage(sel.i, ...pt), b = selBox(), m = 18 / view.z;
-    const grip = Math.hypot(x - b.x - b.w, y - b.y - b.h) < m * 1.3;
+    // A touch on the item itself moves it; only the corner dot, or just outside it, resizes. (Small text boxes were all corner.)
+    const inside = x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h, d = Math.hypot(x - b.x - b.w, y - b.y - b.h);
+    const grip = !inside && d < m * 1.3;
     if (!grip && (x < b.x - m / 2 || x > b.x + b.w + m / 2 || y < b.y - m / 2 || y > b.y + b.h + m / 2)) return false;
     gesture = { id: e.pointerId, type: e.pointerType, sel: grip ? 'size' : 'move', i: sel.i, x, y, start: pt }; return true;
   }
   function moveSelection(pt) {
     const [x, y] = toPage(sel.i, ...pt), g = gesture, b = sel.box;
+    if (g.sel === 'move') { g.last = pt; if (!g.roll) g.roll = setTimeout(function roll() { // near an edge, the page scrolls so it can be carried further
+      if (gesture !== g || closed) return; const e = g.last[1] < 70 ? -1 : g.last[1] > vh - 70 ? 1 : 0;
+      if (e) { view.y += e * 9 / view.z; place(); const [x2, y2] = toPage(sel.i, ...g.last); sel.f = { x: x2 - g.x, y: y2 - g.y, s: 1 }; drawOverlay(); }
+      g.roll = setTimeout(roll, 16); }, 16); }
     if (g.sel === 'move') sel.f = { x: x - g.x, y: y - g.y, s: 1 };
     else if (sel.items.length === 1 && sel.items[0].t === 't') sel.wide = r2(Math.max(40, Math.min(pages[sel.i].w - sel.items[0].x, x - sel.items[0].x))); // the corner sets a text box's width; its size stays
     else { const s = Math.max(0.1, Math.hypot(x - b.x, y - b.y) / Math.hypot(b.w, b.h)); sel.f = { s, x: b.x * (1 - s), y: b.y * (1 - s) }; }
@@ -492,7 +503,20 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       if (g?.sel === 'move' && one?.t === 't' && g.type !== 'mouse') { const i = sel.i; deselect(); endLive(); return editText(i, one); }
       return endLive();
     }
-    replace(sel.items.map(i => Ink.transform(i, f)));
+    let moved = sel.items.map(i => Ink.transform(i, f));
+    // Dropped over another page: it goes onto that page.
+    const b = selBox(), from = pages[sel.i], cy = tops[sel.i] + b.y + b.h / 2, j = pages.findIndex((p, k) => cy >= tops[k] - GAP / 2 && cy < tops[k] + p.h + GAP / 2);
+    if (j >= 0 && j !== sel.i) {
+      const to = pages[j], dx = left(from) - left(to), dy = tops[sel.i] - tops[j], s = sel;
+      moved = moved.map(i => ({ ...Ink.transform(i, { x: dx, y: dy, s: 1 }), z: stamp() }));
+      moved = moved.map(i => i.t === 't' ? { ...i, y: onRule(to, i) } : i);
+      sel = null; selbar.hidden = true;
+      for (const it of moved) if (it.asset && !note.assets.includes(it.asset)) note.assets.push(it.asset);
+      apply({ pid: s.pid, remove: s.items, add: [] }, false); apply({ pid: to.id, remove: [], add: moved }, false);
+      undo.push({ pid: s.pid, remove: s.items, add: [], also: [{ pid: to.id, remove: [], add: moved }] }); redo = []; updateBar();
+      return select(j, moved.map(n => to.items.find(x => x.id === n.id)));
+    }
+    replace(moved.map(i => i.t === 't' ? { ...i, y: onRule(from, i) } : i));
   }
   function drawOverlay() {
     clearLive(); if (!sel) return; const { f } = sel; onPage(sel.i); lg.save(); lg.translate(f.x, f.y); lg.scale(f.s, f.s); Ink.drawItems(lg, sel.wide ? [{ ...sel.items[0], w: sel.wide }] : sel.items, note.layers); lg.restore();
@@ -626,10 +650,11 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   async function insertText(text, pid, x, y) {
     const p = pages.find(q => q.id === pid); if (!p) return; const o = prefs.text, M = 36, size = 10; // pasted text is always size 10
-    const box = (t, bx, by, w) => ({ id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, c: o.c, bold: o.bold, l: layer, z: stamp() }), tall = it => Ink.bounds(it).h;
+    const lh = ruled(p) ? 24 / size : undefined; // one line of text to each ruled line
+    const box = (t, bx, by, w) => { const it = { id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, ...(lh && { lh }), c: o.c, bold: o.bold, l: layer, z: stamp() }; return { ...it, y: onRule(p, it) }; }, tall = it => Ink.bounds(it).h;
     x = Math.max(8, Math.min(x, p.w - Math.min(260, p.w - 16) - 8)); let it = box(text, x, 0, Math.min(440, p.w - x - 8)), hh = tall(it);
     const wide = Math.max(...Ink.layout(it).lines.flatMap(l => l.segs.map(s => s.x + s.w - it.x))); it = { ...it, w: r2(Math.min(it.w, Math.max(60, wide + 12))) }; // no wider than its text
-    if (hh <= p.h - 16) return put(pid, { ...it, y: r2(Math.max(8, Math.min(y, p.h - hh - 8))) });
+    if (hh <= p.h - 16) { const at = { ...it, y: r2(Math.max(8, Math.min(y, p.h - hh - 8))) }; return put(pid, { ...at, y: onRule(p, at) }); }
     // Too long for a box here: use the full width and carry on over new pages.
     const full = t => box(t, M, M, p.w - 2 * M), parts = [];
     while (text) {
