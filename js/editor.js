@@ -541,7 +541,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     if (t === 'eraser') opts.push(['stroke', 'pixel'].map(k => h('button', { class: 'chip', 'aria-pressed': prefs.eraser === k, onclick: () => { prefs.eraser = k; savePrefs(); updateBar(); } }, k === 'stroke' ? 'Whole stroke' : 'Precise')),
       [7, 12, 24].map(w => h('button', { class: 'size', 'aria-label': `Eraser size ${w}`, 'aria-pressed': prefs.eraserSize === w, onclick: () => { prefs.eraserSize = w; savePrefs(); updateBar(); } }, h('em', { style: { width: w * 0.8 + 4 + 'px', height: w * 0.8 + 4 + 'px' } }))));
     setKids(bar, h('div', { class: 'group' }, tool('pen', 'pen', 'Pen'), tool('pencil', 'pencil', 'Pencil (tilt to shade)'), tool('hl', 'hl', 'Highlighter'), tool('eraser', 'eraser', 'Eraser'), tool('lasso', 'lasso', 'Select'), tool('text', 'text', 'Text'), tool('tape', 'tape', 'Study tape'),
-      btn('image', 'Insert image', addImage), btn('ruler', 'Ruler', toggleRuler, { 'aria-pressed': !!ruler })),
+      btn('image', 'Insert image', addImage), btn('file', 'Insert PDF', () => importInto(place.cur + 1)), btn('ruler', 'Ruler', toggleRuler, { 'aria-pressed': !!ruler })),
       h('div', { class: 'group opts' }, opts.flat()), clipboard.length ? h('button', { class: 'chip', onclick: () => paste(place.cur, clipboard) }, 'Paste') : '');
   }
   // ---------- pasting from other apps ----------
@@ -597,7 +597,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   // ---------- pages ----------
   async function reload() { pages = await Store.notePages(note); measure(); if (editing) { editing.i = pages.findIndex(p => p.id === editing.pid); if (editing.i < 0) { editing.area.remove(); editing = null; } } deselect(); place(); repaintAll(); if (!side.hidden) panel(side.kind, true); }
   /** Add a page that is lined from top to bottom, or on the paper given. Grid, dotted and Cornell notes carry on as they are. */
-  async function insertPage(at, as) { const s = pages[Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, tpl: !s.bg && ['grid', 'dotted', 'cornell'].includes(s.tpl) ? s.tpl : 'full', ...(!s.bg && { paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
+  async function insertPage(at, as, above) { const s = pages[above ? at : Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, tpl: !s.bg && ['grid', 'dotted', 'cornell'].includes(s.tpl) ? s.tpl : 'full', ...(!s.bg && { paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
   /** Lined paper with a clear space at the top for a heading, whatever paper the note uses. */
   const newSection = at => insertPage(at, { tpl: 'lined' });
   /** The delete buttons are easy to hit by accident, so a page with something on it is only deleted after a question. */
@@ -613,10 +613,30 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   async function setPage(p, patch) { Object.assign(p, patch, { mu: stamp() }); touched = true; await Store.savePage(p); mounted.forEach(v => paint(v)); panel('pages', true); }
   async function movePage(i, d) { const ids = [...note.pages], a = ids.indexOf(pages[i].id); if (a + d < 0 || a + d >= ids.length) return; [ids[a], ids[a + d]] = [ids[a + d], ids[a]]; Store.touch(note); touched = true; await Store.setNote(note, { pages: ids }); await reload(); }
-  async function importInto() {
-    const [file] = await pickFile('application/pdf,.pdf'); if (!file) return; const at = place.cur + 1;
-    try { toast('Importing PDF…'); await Store.addPages(note, await importPdf(file), at); touched = true; await reload(); jump(at); } catch (e) { toast(e.message); }
+  /** Put the pages of one or more PDFs into this note, from position `at`. */
+  async function importInto(at, files) {
+    files ||= await pickFile('application/pdf,.pdf', true); if (!files?.length) return;
+    let added = 0;
+    for (const file of files) {
+      try {
+        toast(`Adding "${file.name}"…`);
+        const got = await importPdf(file); if (closed) return;
+        await Store.addPages(note, got, at + added); added += got.length; touched = true;
+      } catch (e) { toast(e.message); }
+    }
+    if (added && !closed) { await reload(); jump(at); toast(added > 1 ? `Added ${added} pages. Write on them like any page.` : 'Added 1 page. Write on it like any page.'); }
   }
+  // Files dragged in from the Files app or another app.
+  port.addEventListener('dragover', e => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+  port.addEventListener('drop', e => {
+    const files = [...e.dataTransfer.files]; if (!files.length) return; e.preventDefault();
+    const pdfs = files.filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)), pics = files.filter(f => f.type.startsWith('image/'));
+    const pt = local(e), i = pageAt(...pt) ?? place.cur;
+    (async () => { // pictures first, so the page jump for a PDF comes last
+      for (const f of pics) await insertImage(f, pages[i].id, ...toPage(i, ...pt)).catch(err => toast(err.message));
+      if (pdfs.length) { deselect(); importInto(i + 1, pdfs); }
+    })();
+  });
   let listing = 'all', thumbJob = 0;
   async function panel(kind, keep) {
     if (!keep && !side.hidden && side.kind === kind) { side.hidden = true; return; }
@@ -645,7 +665,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       const card = h('div', { class: 'thumb' + (i === place.cur ? ' on' : '') }, h('button', { class: 'pic', 'aria-label': `Go to page ${i + 1}`, onclick: () => jump(i) }, c),
         h('div', { class: 'row' }, h('span', { class: 'label' }, p.ot ? `${i + 1}  ${p.ot}` : String(i + 1)), btn('bookmark', p.bm ? 'Remove bookmark' : 'Bookmark', () => setPage(p, { bm: !p.bm }), { class: 'icon' + (p.bm ? ' marked' : '') }), btn('trash', `Delete page ${i + 1}`, () => askDelete(i)),
           btn('more', 'Page options', e => menu(e.currentTarget, [
-            ['text', p.ot ? 'Edit title' : 'Add title', () => rename(p)], ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['plus', 'Add page after', () => insertPage(i + 1)], ['note', 'Start new section after', () => newSection(i + 1)],
+            ['text', p.ot ? 'Edit title' : 'Add title', () => rename(p)], ['up', 'Move up', () => movePage(i, -1)], ['down', 'Move down', () => movePage(i, 1)], ['up', 'Add page above', () => insertPage(i, {}, true)], ['plus', 'Add page after', () => insertPage(i + 1)], ['file', 'Insert PDF after', () => importInto(i + 1)], ['note', 'Start new section after', () => newSection(i + 1)],
             ['copy', 'Duplicate', async () => { await Store.addPages(note, [{ ...structuredClone(p), id: uid(), mu: stamp(), dead: {}, items: p.items.map(x => ({ ...structuredClone(x), id: uid() })) }], i + 1); touched = true; reload(); }],
             !p.bg && ['note', 'Change paper', () => paperDialog(p)], ['trash', 'Delete page', () => deletePage(i), 'danger']]))));
       card.draw = () => drawThumb(c, p, note); return card;
@@ -661,7 +681,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     for (const q of everywhere ? pages.filter(x => !x.bg) : [p]) await setPage(q, patch);
   }
   function moreMenu(a) {
-    menu(a, [['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Start new section', () => newSection(place.cur + 1)], ['note', 'Insert PDF pages', importInto], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
+    menu(a, [['up', 'Add page above this one', () => insertPage(place.cur, {}, true)], ['plus', 'Add page after this one', () => insertPage(place.cur + 1)], ['note', 'Start new section', () => newSection(place.cur + 1)], ['file', 'Insert PDF after this page', () => importInto(place.cur + 1)], !pages[place.cur].bg && ['note', 'Change paper', () => paperDialog(pages[place.cur])],
       ['mic', `Recordings (${note.recordings.length})`, recordings], ['pen', prefs.snap ? 'Turn off shape snapping' : 'Turn on shape snapping', () => { prefs.snap = !prefs.snap; savePrefs(); toast(prefs.snap ? 'Draw a shape and hold still to tidy it' : 'Shape snapping is off'); }],
       ['search', 'Fit page width', () => { view.z = fitZoom(); view.x = -vw / view.z / 2; place(); }], ['pen', 'Pencil touch', () => menu(a, Object.entries(TOUCH).map(([k, [, label]]) => ['pen', (prefs.touch || 'normal') === k ? `${label} ✓` : label, () => { prefs.touch = k; savePrefs(); }]))], ['cloud', 'Sync now', () => Sync.config() ? Sync.syncNow() : toast('Connect GitHub in the library settings first')]]);
   }

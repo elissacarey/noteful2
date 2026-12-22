@@ -44,6 +44,12 @@ Inside a note, press and hold a finger where you want it, then tap **Paste**. Te
 
 ## Add pages and sections
 
+To add a page above the one you are on, open the **More** menu and choose **Add page above this one**, or use a page's **…** menu in the **Pages** list.
+
+## Add a PDF to a note
+
+Inside a note, tap the PDF button in the toolbar and choose one or more PDFs, for example from Downloads in the Files app. Their pages go after the page you are on, and you can write on them. You can also drag a PDF from the Files app onto the note. To make a new note from a PDF, use **Import** in the library.
+
 **Add page** gives a sheet that is lined from top to bottom. In a grid, dotted or Cornell note, it keeps that paper.
 
 Inside a note, open the **More** menu and choose **Start new section**. A lined page with a clear space at the top for a heading is added after the page you are on, whatever paper the note uses. **New section** under the last page adds one at the end.
