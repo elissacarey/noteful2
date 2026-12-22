@@ -58,6 +58,10 @@ Inside a note, open the **More** menu and choose **Start new section**. A lined 
 
 Inside a note, tap the trash button at the top to delete the page you are on, or the one under any page in the **Pages** list. Tap **Undo** in the message that appears to bring it back.
 
+## Edit and arrange text and pictures
+
+Tap typed or pasted text with your finger to edit it. While editing, drag the round handle at its top left to move it, and the one on its right to make it wider or narrower. Tap a picture or screenshot with your finger to select it: drag it to move it, and drag the dot at its corner to resize it. Pasted text is size 10.
+
 ## Scribble to delete
 
 With the pen or pencil, scribble back and forth over writing (at least four strokes, in any direction; six for a single letter), then rest the tip for a moment (0.15 seconds) before lifting. The writing under the scribble disappears. Undo brings it back. The highlighter never deletes.

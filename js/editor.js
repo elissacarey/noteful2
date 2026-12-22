@@ -202,17 +202,18 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     press = setTimeout(() => { press = 0; ring.hidden = true; if (penDown && e.pointerType === 'touch' || gesture?.sel) return; if (gesture) cancel(); fingers.clear(); nav = null; pasteMenu(e); }, 500);
   }
   port.addEventListener('pointerdown', e => {
-    if (e.target.closest('textarea,button,.ruler,.selbar')) return;
+    if (e.target.closest('textarea,button,.ruler,.selbar,.grip')) return;
     cancelAnimationFrame(inertia); document.activeElement?.blur?.();
     const pt = local(e);
     if (e.pointerType === 'touch') {
       if (penDown) return; // a resting palm
+      const wasEditing = !!editing; commitText(); // a tap on the page finishes the text box being edited
       fingers.set(e.pointerId, { x: pt[0], y: pt[1], sx: pt[0], sy: pt[1], t: performance.now() });
       port.setPointerCapture(e.pointerId);
       if (fingers.size === 1) startPress(e, pt); else unpress();
       if (fingers.size === 1 && sel && beginSelection(e, pt)) return; // fingers never write: they move what is selected, or the paper
       if (gesture?.type === 'touch') cancel();
-      nav = { n: fingers.size, max: Math.max(nav?.max || 0, fingers.size), t: nav?.t || performance.now(), moved: nav?.moved || false, was: nav?.was || !!editing, vx: 0, vy: 0, last: performance.now() };
+      nav = { n: fingers.size, max: Math.max(nav?.max || 0, fingers.size), t: nav?.t || performance.now(), moved: nav?.moved || false, was: nav?.was || wasEditing, vx: 0, vy: 0, last: performance.now() };
       return;
     }
     unpress();
@@ -274,6 +275,11 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const tape = near.findLast(s => s.tool === 'tape');
     if (tape) { revealed.has(tape.id) ? revealed.delete(tape.id) : revealed.add(tape.id); return repaint(pages[i].id); }
     if (play && near.length) return seekTo(near.at(-1).z);
+    if (!sel) { // a finger opens typed text for editing and picks up a picture or screenshot to move or resize
+      const hit = visible(pages[i]).findLast(t => { if (t.t !== 't' && t.t !== 'i') return false; const b = Ink.bounds(t); return x > b.x - 4 && x < b.x + b.w + 4 && y > b.y - 4 && y < b.y + b.h + 4; });
+      if (hit?.t === 't') return editText(i, hit);
+      if (hit) return select(i, [hit]);
+    }
     if (prefs.tool === 'text' && !sel) return was || textAt(i, x, y); // the tap that closes one text box does not open another
     deselect();
   }
@@ -492,21 +498,39 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   function editText(i, it) {
     const area = h('textarea', { value: it.text, spellcheck: true, 'aria-label': 'Text box' });
-    editing = { i, pid: pages[i].id, id: it.id, it, area };
+    // Two handles: one moves the box, one makes it wider or narrower so the text wraps around pictures.
+    const grip = (kind, label, sym) => {
+      const g = h('div', { class: 'grip ' + kind, role: 'button', 'aria-label': label }, sym);
+      g.addEventListener('pointerdown', e => {
+        e.preventDefault(); e.stopPropagation(); try { g.setPointerCapture(e.pointerId); } catch {}
+        const ed = editing, start = local(e), x0 = ed.it.x, y0 = ed.it.y, w0 = ed.it.w, p = pages[ed.i];
+        const mv = ev => { if (editing !== ed) return; const [px, py] = local(ev), dx = (px - start[0]) / view.z, dy = (py - start[1]) / view.z;
+          if (kind === 'move') { ed.it.x = r2(Math.max(0, Math.min(p.w - 20, x0 + dx))); ed.it.y = r2(Math.max(0, Math.min(p.h - 10, y0 + dy))); }
+          else ed.it.w = r2(Math.max(40, Math.min(p.w - ed.it.x, w0 + dx)));
+          moveText(); };
+        const end = () => { g.removeEventListener('pointermove', mv); g.removeEventListener('pointerup', end); g.removeEventListener('pointercancel', end); };
+        g.addEventListener('pointermove', mv); g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+      });
+      return g;
+    };
+    const grips = [grip('move', 'Move text box', '\u2725'), grip('width', 'Change text box width', '\u2194')];
+    editing = { i, pid: pages[i].id, id: it.id, it: { ...it }, orig: it, area, grips };
     area.addEventListener('input', moveText); area.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') commitText(); });
     area.addEventListener('blur', () => setTimeout(() => editing?.area === area && commitText()));
-    port.append(area); repaint(editing.pid); moveText(); area.focus();
+    port.append(area, ...grips); repaint(editing.pid); moveText(); area.focus();
   }
   function moveText() {
     if (!editing) return; const { i, it, area } = editing, p = pages[i], z = view.z; if (!p) return;
     Object.assign(area.style, { left: (it.x + left(p) - view.x) * z + 'px', top: (it.y + tops[i] - view.y) * z + 'px', width: it.w * z + 'px', font: `${it.bold ? 'bold ' : ''}${it.size * z}px/${it.lh || 1.3} ${Ink.FONT}`, textAlign: ['left', 'center', 'right'][it.al || 0], color: it.c, height: 'auto' });
     area.style.height = area.scrollHeight + 'px';
+    const [mg, wg] = editing.grips, L = parseFloat(area.style.left), T = parseFloat(area.style.top), H = area.offsetHeight;
+    Object.assign(mg.style, { left: L - 34 + 'px', top: T - 34 + 'px' }); Object.assign(wg.style, { left: L + it.w * z + 8 + 'px', top: T + H / 2 - 14 + 'px' });
   }
   function commitText() {
-    if (!editing) return; const { pid, it, area } = editing; editing = null; const text = area.value.replace(/\s+$/, ''); area.remove();
-    const { fresh, ...old } = it;
-    if (text === it.text) return repaint(pid);
-    apply({ pid, remove: fresh ? [] : [old], add: text ? [Ink.restyle(old, text)] : [] });
+    if (!editing) return; const { pid, it, orig, area, grips } = editing; editing = null; const text = area.value.replace(/\s+$/, ''); area.remove(); grips.forEach(g => g.remove());
+    const { fresh, ...old } = orig, { fresh: _, ...now } = it;
+    if (text === orig.text && now.x === old.x && now.y === old.y && now.w === old.w) return repaint(pid);
+    apply({ pid, remove: fresh ? [] : [old], add: text ? [Ink.restyle(now, text)] : [] });
   }
 
   // ---------- ruler ----------
@@ -582,7 +606,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     put(pid, { id: uid(), t: 'i', asset: im.asset, x: fit(x - w / 2, w, p.w), y: fit(y - hh / 2, hh, p.h), w, h: hh, l: layer, z: stamp() });
   }
   async function insertText(text, pid, x, y) {
-    const p = pages.find(q => q.id === pid); if (!p) return; const o = prefs.text, M = 36, size = p.w < 300 ? Math.min(o.w, 10) : o.w;
+    const p = pages.find(q => q.id === pid); if (!p) return; const o = prefs.text, M = 36, size = 10; // pasted text is always size 10
     const box = (t, bx, by, w) => ({ id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, c: o.c, bold: o.bold, l: layer, z: stamp() }), tall = it => Ink.bounds(it).h;
     x = Math.max(8, Math.min(x, p.w - Math.min(260, p.w - 16) - 8)); let it = box(text, x, 0, Math.min(440, p.w - x - 8)), hh = tall(it);
     const wide = Math.max(...Ink.layout(it).lines.flatMap(l => l.segs.map(s => s.x + s.w - it.x))); it = { ...it, w: r2(Math.min(it.w, Math.max(60, wide + 12))) }; // no wider than its text
@@ -609,7 +633,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
 
   // ---------- pages ----------
-  async function reload() { pages = await Store.notePages(note); measure(); if (editing) { editing.i = pages.findIndex(p => p.id === editing.pid); if (editing.i < 0) { editing.area.remove(); editing = null; } } deselect(); place(); repaintAll(); if (!side.hidden) panel(side.kind, true); }
+  async function reload() { pages = await Store.notePages(note); measure(); if (editing) { editing.i = pages.findIndex(p => p.id === editing.pid); if (editing.i < 0) { editing.area.remove(); editing.grips.forEach(g => g.remove()); editing = null; } } deselect(); place(); repaintAll(); if (!side.hidden) panel(side.kind, true); }
   /** Add a page that is lined from top to bottom, or on the paper given. Grid, dotted and Cornell notes carry on as they are. */
   async function insertPage(at, as, above) { const s = pages[above ? at : Math.max(0, at - 1)]; await Store.addPages(note, [Store.newPage({ w: s.w, h: s.h, tpl: !s.bg && ['grid', 'dotted', 'cornell'].includes(s.tpl) ? s.tpl : 'full', ...(!s.bg && { paper: s.paper }), ...as })], at); touched = true; await reload(); jump(at); }
   /** Lined paper with a clear space at the top for a heading, whatever paper the note uses. */
