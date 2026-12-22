@@ -190,16 +190,22 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const stopTouch = e => { if (!e.target.closest('textarea,button')) e.preventDefault(); };
   port.addEventListener('touchstart', stopTouch, { passive: false }); port.addEventListener('touchmove', stopTouch, { passive: false });
   port.addEventListener('contextmenu', e => { e.preventDefault(); if (e.button === 2 && !e.target.closest('textarea,button')) pasteMenu(e); });
-  let press = 0;
+  let press = 0, armed = null; // armed: a hold has finished, and lifting the finger pastes
   const ring = h('div', { class: 'holdring', hidden: true });
-  const unpress = () => { clearTimeout(press); clearTimeout(ring.t); press = 0; ring.hidden = true; };
+  const unpress = () => { clearTimeout(press); clearTimeout(ring.t); press = 0; armed = null; ring.hidden = true; ring.classList.remove('ready'); };
   /** Press and hold without moving: offer to paste there. */
   function startPress(e, pt) {
     unpress(); port.pressAt = pt; // a resting palm never gets here: touches are ignored while the pen is down
     // A ring fills in while the finger stays still, so it is clear that holding works.
     if (!port.contains(ring)) port.append(ring);
     Object.assign(ring.style, { left: pt[0] + 'px', top: pt[1] + 'px' }); ring.t = setTimeout(() => { ring.hidden = false; ring.style.animation = 'none'; void ring.offsetWidth; ring.style.animation = ''; }, 120);
-    press = setTimeout(() => { press = 0; ring.hidden = true; if (penDown && e.pointerType === 'touch' || gesture?.sel) return; if (gesture) cancel(); fingers.clear(); nav = null; pasteMenu(e); }, 500);
+    press = setTimeout(() => {
+      press = 0; if (penDown && e.pointerType === 'touch' || gesture?.sel) return unpress();
+      if (gesture) cancel(); fingers.clear(); nav = null;
+      if (clipboard.length) { unpress(); return pasteMenu(e); } // copied ink: offer both kinds
+      // Paste as the finger lifts: reading the clipboard must happen in a touch, and the iPad then shows its own Paste bubble.
+      armed = { id: e.pointerId, e }; ring.hidden = false; ring.classList.add('ready');
+    }, 500);
   }
   port.addEventListener('pointerdown', e => {
     if (e.target.closest('textarea,button,.ruler,.selbar,.grip')) return;
@@ -223,7 +229,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     port.setPointerCapture(e.pointerId); begin(e, pt);
   });
   port.addEventListener('pointermove', e => {
-    if (press) { const a = local(e); if (Math.hypot(a[0] - port.pressAt[0], a[1] - port.pressAt[1]) > 16) unpress(); } // a held finger drifts a little
+    if (press || armed) { const a = local(e); if (Math.hypot(a[0] - port.pressAt[0], a[1] - port.pressAt[1]) > 16) unpress(); } // a held finger drifts a little
     if (gesture?.id === e.pointerId) {
       const list = e.getCoalescedEvents?.(); (list?.length ? list : [e]).forEach(move); return frame();
     }
@@ -242,7 +248,8 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     place();
   });
   const up = e => {
-    unpress();
+    const a = armed; unpress();
+    if (a?.id === e.pointerId) { if (e.type === 'pointerup') pasteAt(a.e); return; }
     if (e.pointerType === 'pen') penDown = false;
     if (gesture?.id === e.pointerId) { fingers.delete(e.pointerId); if (e.type === 'pointercancel') cancel(); else { move(e); finish(); } return; }
     if (!fingers.delete(e.pointerId) || !nav) return;
@@ -583,6 +590,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       h('div', { class: 'group opts' }, opts.flat()), clipboard.length ? h('button', { class: 'chip', onclick: () => paste(place.cur, clipboard) }, 'Paste') : '');
   }
   // ---------- pasting from other apps ----------
+  function pasteAt(e) { const pt = local(e), i = pageAt(...pt, true); if (i != null) insert(readClipboard(), pages[i].id, ...toPage(i, ...pt)); }
   function pasteMenu(e) {
     const pt = local(e), i = pageAt(...pt, true); if (i == null) return;
     const at = [pages[i].id, ...toPage(i, ...pt)], rows = 1 + (clipboard.length > 0);
