@@ -556,9 +556,20 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       clipboard.length && ['copy', 'Paste copied ink', () => paste(pages.findIndex(p => p.id === at[0]), clipboard)]]);
   }
   async function insert(from, pid, x, y) {
-    let got; try { got = await from; } catch (e) { return toast(e.name === 'NotAllowedError' ? 'Nothing was pasted. Tap Paste again when your iPad asks.' : e.message || 'Could not paste'); }
-    if (closed) return; if (!got) return toast('There is no text or picture to paste. Copy something first.');
+    let got, why; try { got = await from; } catch (e) { why = e.name === 'NotAllowedError' ? 'Your iPad did not share what you copied.' : e.message || e.name; }
+    if (closed) return; if (!got) got = await pasteBox(why); // the iPad's own Paste always works in a text box
+    if (!got || closed) return;
     try { await (got.image ? insertImage(got.image, pid, x, y) : insertText(got.text, pid, x, y)); } catch (e) { toast(e.message || 'Could not paste'); }
+  }
+  function pasteBox(why) {
+    return dialog('Paste', close => {
+      const hint = h('p', { class: 'hint' }, (why ? why + ' ' : '') + 'Tap the box, then tap Paste in the menu that appears, or the paste button above the keyboard.');
+      const box = h('textarea', { rows: 4, placeholder: 'Tap here, then Paste', 'aria-label': 'Paste here', onpaste: e => {
+        const got = fromEvent(e.clipboardData); if (!got) return; // let plain text land in the box as usual
+        e.preventDefault(); close(got);
+      } });
+      return [hint, box, h('div', { class: 'row end' }, h('button', { class: 'primary', onclick: () => { const t = box.value.replace(/\s+$/, ''); if (t) close({ text: t }); else hint.textContent = 'The box is empty. Tap it, then tap Paste.'; } }, 'Add to page'))];
+    });
   }
   function put(pid, it) { // add one thing and select it, so it can be moved or resized at once
     const i = pages.findIndex(p => p.id === pid); if (i < 0 || closed) return; commitText(); deselect();

@@ -40,7 +40,7 @@ Press a folder for a moment, then drag it, in the sidebar or under **My notes**.
 
 ## Paste from another app or your computer
 
-Inside a note, press and hold a finger where you want it until a ring closes around it, then tap **Paste**. You can also choose **Paste** from the **More** menu. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
+Inside a note, press and hold a finger where you want it until a ring closes around it, then tap **Paste**. You can also choose **Paste** from the **More** menu. If the iPad does not share what you copied, a box opens: tap it, tap **Paste**, and it goes onto the page. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
 
 ## Add pages and sections
 
