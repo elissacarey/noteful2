@@ -18,7 +18,19 @@ const DEFAULTS = {
 // How hard Pencil must press before it leaves ink (0 to 1; ordinary writing is about 0.2 to 0.4).
 const TOUCH = { light: [0.025, 'Light: shows the faintest touch'], normal: [0.08, 'Normal'], firm: [0.14, 'Firm: ignores more stray marks'] };
 const SIZES = { pen: [1, 1.8, 3, 5], pencil: [1, 1.4, 2.2, 3.5], hl: [8, 14, 22], tape: [14, 22, 34], text: [12, 16, 22, 32] };
-let clipboard = [];
+let clipboard = [], clipWords = null; // what was copied in this app, and its words as they went to the iPad's clipboard
+const TEXT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48], sameWords = (a, b) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
+const BULLET = /^\t+(?:[\u2022\u25e6]|\d{1,3}\.) /, hanging = it => it.li || !/^\t+[\u2022\u25e6]/m.test(it.text) ? it : { ...it, li: Math.round(it.size * 18) / 10 };
+/** Put a bullet before each line from a to b, or take them away when every line has one. */
+function bullets(text, a, b) {
+  const from = text.lastIndexOf('\n', a - 1) + 1, end = text.indexOf('\n', Math.max(a, b - (b > a && text[b - 1] === '\n'))), to = end < 0 ? text.length : end, lines = text.slice(from, to).split('\n');
+  const full = lines.length > 1 ? lines.filter(l => l.trim()) : lines, off = full.length > 0 && full.every(l => BULLET.test(l));
+  return { from, to, text: lines.map(l => off ? l.replace(BULLET, '') : !l.trim() && lines.length > 1 || BULLET.test(l) ? l : '\t\u2022 ' + l.replace(/^\s*(?:[-*\u2022\u25e6\u25aa\u25cf\u00b7]\s+)?/, '')).join('\n') };
+}
+function copyItems(items) {
+  clipboard = structuredClone(items); clipWords = null; const words = items.filter(x => x.t === 't').map(x => x.text).join('\n\n');
+  if (words) navigator.clipboard?.writeText(words).then(() => { clipWords = words; }).catch(() => {}); // so it can be pasted in other apps too
+}
 
 export async function openEditor(root, note, { pageId, spot, onClose, exportNote, syncBadge }) {
   const prefs = { ...structuredClone(DEFAULTS), ...(await Store.kv('tools', {})) };
@@ -62,7 +74,8 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     view.z = Math.max(Math.min(0.3, fitZoom()), Math.min(8, view.z));
     const halfW = docW / 2 + GAP, w = vw / view.z, hh = vh / view.z;
     view.x = w >= docW ? -w / 2 : Math.max(-halfW, Math.min(halfW - w, view.x));
-    view.y = docH <= hh ? 0 : Math.max(0, Math.min(docH - hh, view.y));
+    const under = editing ? (vh - keysTop() + 80) / view.z : 0; // room to lift the last lines above the keyboard
+    view.y = docH + under <= hh ? 0 : Math.max(0, Math.min(docH + under - hh, view.y));
   }
   const addBtn = h('div', { class: 'addpage' }, h('button', { onclick: () => insertPage(pages.length) }, icon('plus', 18), 'Add page'), h('button', { onclick: () => newSection(pages.length) }, icon('note', 18), 'New section'));
   stage.append(addBtn);
@@ -207,10 +220,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     press = setTimeout(() => {
       press = 0; if (penDown && e.pointerType === 'touch' || gesture?.sel) return unpress();
       if (gesture) cancel(); fingers.clear(); nav = null;
-      if (clipboard.length) { unpress(); return pasteMenu(e); } // copied ink: offer both kinds
+      if (clipboard.length && !clipWords) { unpress(); return pasteMenu(e); } // copied ink: offer both kinds
       // Paste as the finger lifts: reading the clipboard must happen in a touch, and the iPad then shows its own Paste bubble.
       armed = { id: e.pointerId, e }; ring.hidden = false; ring.classList.add('ready');
-    }, 500);
+    }, 420);
   }
   port.addEventListener('pointerdown', e => {
     if (e.target.closest('textarea,button,.ruler,.selbar,.grip')) return;
@@ -218,11 +231,12 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const pt = local(e);
     if (e.pointerType === 'touch') {
       if (penDown) return; // a resting palm
+      if (e.isPrimary && fingers.size) { fingers.clear(); nav = null; if (gesture?.type === 'touch') cancel(); } // the iPad kept the end of an earlier touch to itself
       const wasEditing = !!editing; commitText(); // a tap on the page finishes the text box being edited
       fingers.set(e.pointerId, { x: pt[0], y: pt[1], sx: pt[0], sy: pt[1], t: performance.now() });
       port.setPointerCapture(e.pointerId);
-      if (fingers.size === 1) startPress(e, pt); else unpress();
-      if (fingers.size === 1 && sel && beginSelection(e, pt)) return; // fingers never write: they move what is selected, or the paper
+      unpress(); if (fingers.size === 1 && sel && beginSelection(e, pt)) return; // fingers never write: they move what is selected, or the paper
+      if (fingers.size === 1) startPress(e, pt);
       if (gesture?.type === 'touch') cancel();
       nav = { n: fingers.size, max: Math.max(nav?.max || 0, fingers.size), t: nav?.t || performance.now(), moved: nav?.moved || false, was: nav?.was || wasEditing, vx: 0, vy: 0, last: performance.now() };
       return;
@@ -253,14 +267,13 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     place();
   });
   const up = e => {
-    const a = armed; unpress();
+    const a = armed; unpress(); if (e.pointerType === 'pen') penDown = false;
     if (a?.id === e.pointerId) { if (e.type === 'pointerup') pasteAt(a.e); return; }
-    if (e.pointerType === 'pen') penDown = false;
     if (gesture?.id === e.pointerId) { fingers.delete(e.pointerId); if (e.type === 'pointercancel') cancel(); else { move(e); finish(); } return; }
     if (!fingers.delete(e.pointerId) || !nav) return;
     if (fingers.size) { nav.n = fingers.size; return; }
     const n = nav; nav = null;
-    if (!n.moved && performance.now() - n.t < 350 && e.type === 'pointerup') {
+    if (!n.moved && performance.now() - n.t < (n.max > 1 ? 350 : 600) && e.type === 'pointerup') {
       if (n.max === 2) step(undo, redo); else if (n.max === 3) step(redo, undo); else tap(local(e), n.was);
     } else if (n.max === 1 && performance.now() - n.last < 60) glide(n.vx, n.vy);
   };
@@ -287,10 +300,9 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const tape = near.findLast(s => s.tool === 'tape');
     if (tape) { revealed.has(tape.id) ? revealed.delete(tape.id) : revealed.add(tape.id); return repaint(pages[i].id); }
     if (play && near.length) return seekTo(near.at(-1).z);
-    if (!sel) { // a finger opens typed text for editing and picks up a picture or screenshot to move or resize
-      const hit = visible(pages[i]).findLast(t => { if (t.t !== 't' && t.t !== 'i') return false; const b = Ink.bounds(t); return x > b.x - 4 && x < b.x + b.w + 4 && y > b.y - 4 && y < b.y + b.h + 4; });
-      if (hit) return select(i, [hit]); // drag it anywhere to move it; tap it again to edit text
-    }
+    // A finger picks up text or a picture. Drag it anywhere to move it; tap text again to edit it.
+    const over = m => visible(pages[i]).findLast(t => { if (t.t !== 't' && t.t !== 'i') return false; const b = Ink.bounds(t); return x > b.x - m && x < b.x + b.w + m && y > b.y - m && y < b.y + b.h + m; });
+    const hit = over(0) || over(12 / view.z); if (hit && !sel?.ids.has(hit.id)) { deselect(); return select(i, [hit]); }
     if (prefs.tool === 'text' && !sel) return was || textAt(i, x, y); // the tap that closes one text box does not open another
     deselect();
   }
@@ -457,17 +469,32 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     sel = { i, pid: p.id, items, ids: new Set(items.map(x => x.id)), box: Ink.unionBounds(items), f: { x: 0, y: 0, s: 1 } };
     repaint(p.id); drawOverlay();
     const act = (name, label, fn) => h('button', { onclick: fn }, icon(name, 18), label);
-    setKids(selbar, 
+    const words = items.some(x => x.t === 't'), one = items.length === 1 && items[0].t === 't' ? items[0] : null;
+    setKids(selbar,
+      one ? act('text', 'Edit', () => { const s = sel; deselect(); editText(s.i, s.items[0]); }) : '',
+      words ? sizer(() => sel.items.find(x => x.t === 't').size, n => { replace(sel.items.map(x => x.t === 't' ? textSize(pages[sel.i], x, n) : x)); tooLong(sel.i, sel.items); }) : '',
+      words ? h('button', { 'aria-label': 'Bullets', onclick: () => { replace(sel.items.map(x => x.t === 't' ? hanging(Ink.restyle(x, bullets(x.text, 0, x.text.length).text)) : x)); tooLong(sel.i, sel.items); } }, '\u2022 Bullets') : '',
+      act('copy', 'Cut', () => { copyItems(sel.items); removeSelection(); updateBar(); toast('Cut. Press and hold where you want it.'); }),
       h('button', { onclick: e => { const row = h('div', { class: 'swatches' }, COLORS.map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': `Color ${c}`, onclick: () => replace(sel.items.map(x => x.t === 'i' ? x : { ...x, c, ...(x.fill && { fill: c }), ...(x.rs && { rs: x.rs.map(({ c: _, ...r }) => r) }) })) }))); setKids(selbar, row); } }, 'Color'),
-      act('copy', 'Copy', () => {
-        const words = sel.items.filter(x => x.t === 't').map(x => x.text).join('\n\n'); if (words) navigator.clipboard?.writeText(words).catch(() => {}); // so it can be pasted in other apps too
-        clipboard = structuredClone(sel.items); toast('Copied'); deselect(); updateBar(); }),
+      act('copy', 'Copy', () => { copyItems(sel.items); toast('Copied. Press and hold where you want it.'); deselect(); updateBar(); }),
       act('copy', 'Duplicate', () => { const items = sel.items; const i2 = sel.i; deselect(); paste(i2, items, 14); }),
       note.layers.length > 1 && act('layers', 'Layer', e => menu(e.currentTarget, note.layers.map(l => ['layers', l.name, () => replace(sel.items.map(x => ({ ...x, l: l.id })))]))),
-      sel.items.length === 1 && sel.items[0].t === 't' ? act('text', 'Edit', () => { const s = sel; deselect(); editText(s.i, s.items[0]); }) : '',
       act('trash', 'Delete', removeSelection));
     selbar.hidden = false; placeSelbar();
   }
+  /** Smaller and larger buttons with the size between them. */
+  function sizer(get, set) {
+    const n = h('span', { class: 'sizenow' }, String(Math.round(get() * 10) / 10));
+    const step = d => { const s = get(), to = d > 0 ? TEXT_SIZES.find(v => v > s + 0.01) : TEXT_SIZES.findLast(v => v < s - 0.01); if (!to) return; n.textContent = to; set(to); };
+    return [h('button', { class: 'less', 'aria-label': 'Smaller text', onclick: () => step(-1) }, 'A\u2212'), n, h('button', { class: 'more', 'aria-label': 'Larger text', onclick: () => step(1) }, 'A+')];
+  }
+  /** Line spacing that gives each line of text a ruled line, or two for large text. */
+  const ruleFor = (p, size) => ruled(p) ? 24 * Math.ceil(size * 1.15 / 24) / size : undefined;
+  function textSize(p, it, size) {
+    if (it.rs) return { ...it, size }; // text with styles of its own keeps its spacing
+    const { lh: _, li: __, ...o } = it, lh = ruleFor(p, size), n = { ...o, size, ...(lh && { lh }) }; return hanging({ ...n, y: Math.max(0, onRule(p, n)) });
+  }
+  const tooLong = (i, items) => { if (items.some(x => x.t === 't' && Ink.bounds(x).y + Ink.bounds(x).h > pages[i].h + 4)) toast('Some of this text runs past the bottom of the page. Tap Edit, select that part and tap Cut, then press and hold on another page.'); };
   function removeSelection() { if (!sel) return; const s = sel; deselect(); apply({ pid: s.pid, remove: s.items, add: [] }); }
   function replace(next) { const s = sel; sel = null; apply({ pid: s.pid, remove: s.items, add: next }); select(s.i, next.map(n => pages[s.i].items.find(x => x.id === n.id))); }
   function deselect() { if (!sel) return; const pid = sel.pid; sel = null; selbar.hidden = true; repaint(pid); drawOverlay(); }
@@ -486,6 +513,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   function moveSelection(pt) {
     const [x, y] = toPage(sel.i, ...pt), g = gesture, b = sel.box;
+    if (!g.far) { if (Math.hypot(pt[0] - g.start[0], pt[1] - g.start[1]) < (g.type === 'touch' ? 8 : 3)) return; g.far = true; } // a tap is never quite still
     if (g.sel === 'move') { g.last = pt; if (!g.roll) g.roll = setTimeout(function roll() { // near an edge, the page scrolls so it can be carried further
       if (gesture !== g || closed) return; const e = g.last[1] < 70 ? -1 : g.last[1] > vh - 70 ? 1 : 0;
       if (e) { view.y += e * 9 / view.z; place(); const [x2, y2] = toPage(sel.i, ...g.last); sel.f = { x: x2 - g.x, y: y2 - g.y, s: 1 }; drawOverlay(); }
@@ -498,9 +526,9 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function endSelection(g) {
     const f = sel.f, one = sel.items.length === 1 ? sel.items[0] : null;
     if (sel.wide) { const w = sel.wide; sel.wide = 0; if (w !== one.w) return replace([{ ...one, w }]); return endLive(); }
-    if (Math.abs(f.x) + Math.abs(f.y) < 0.5 && f.s === 1) {
+    if (!g.far) {
       // A tap on selected text, without moving it, opens it for editing.
-      if (g?.sel === 'move' && one?.t === 't' && g.type !== 'mouse') { const i = sel.i; deselect(); endLive(); return editText(i, one); }
+      if (g?.sel === 'move' && one?.t === 't' && g.type !== 'mouse') { const i = sel.i; deselect(); endLive(); return editText(i, one, [g.x, g.y]); }
       return endLive();
     }
     let moved = sel.items.map(i => Ink.transform(i, f));
@@ -522,12 +550,12 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     clearLive(); if (!sel) return; const { f } = sel; onPage(sel.i); lg.save(); lg.translate(f.x, f.y); lg.scale(f.s, f.s); Ink.drawItems(lg, sel.wide ? [{ ...sel.items[0], w: sel.wide }] : sel.items, note.layers); lg.restore();
     const b = selBox(); dashed(() => lg.rect(b.x, b.y, b.w, b.h)); lg.fillStyle = '#2f6fed'; lg.beginPath(); lg.arc(b.x + b.w, b.y + b.h, 7 / view.z, 0, 7); lg.fill(); placeSelbar();
   }
-  function paste(i, items, off = 0) {
+  function paste(i, items, off = 0, at) {
     const p = pages[i]; let f = { x: off, y: off, s: 1 };
-    if (!off) { const b = Ink.unionBounds(items), [cx, cy] = toPage(i, vw / 2, vh / 2); f = { s: 1, x: Math.max(0, Math.min(p.w - b.w, cx - b.w / 2)) - b.x, y: Math.max(0, Math.min(p.h - b.h, cy - b.h / 2)) - b.y }; }
+    if (!off) { const b = Ink.unionBounds(items), [cx, cy] = at ? [at[0] + b.w / 2, at[1] + b.h / 2] : toPage(i, vw / 2, vh / 2); f = { s: 1, x: Math.max(0, Math.min(p.w - b.w, cx - b.w / 2)) - b.x, y: Math.max(0, Math.min(p.h - b.h, cy - b.h / 2)) - b.y }; }
     for (const it of items) if (it.asset && !note.assets.includes(it.asset)) note.assets.push(it.asset);
     const add = items.map(x => ({ ...Ink.transform(x, f), id: uid(), z: stamp(), l: note.layers.some(l => l.id === x.l) ? x.l : layer }));
-    apply({ pid: p.id, remove: [], add }); setTool('lasso'); select(i, add.map(a => p.items.find(x => x.id === a.id)));
+    deselect(); apply({ pid: p.id, remove: [], add }); if (items.some(x => x.t === 's')) setTool('lasso'); select(i, add.map(a => p.items.find(x => x.id === a.id)));
   }
 
   // ---------- text ----------
@@ -538,7 +566,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const o = prefs.text, w = Math.min(320, pages[i].w - x - 8); if (w < 40) x = pages[i].w - 48;
     editText(i, { id: uid(), t: 't', x: r2(x), y: r2(Math.max(0, y - o.w * 0.65)), w: r2(Math.max(40, w)), text: '', size: o.w, c: o.c, bold: o.bold, l: layer, z: stamp(), fresh: true });
   }
-  function editText(i, it) {
+  function editText(i, it, at) {
     const area = h('textarea', { value: it.text, spellcheck: true, 'aria-label': 'Text box' });
     // Two handles: one moves the box, one makes it wider or narrower so the text wraps around pictures.
     const grip = (kind, label, sym) => {
@@ -555,24 +583,87 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       });
       return g;
     };
-    const grips = [grip('move', 'Move text box', '\u2725'), grip('width', 'Change text box width', '\u2194')];
+    const grips = [grip('move', 'Move text box', '\u2725'), grip('width', 'Change text box width', '\u2194')], bar = editBar(i, it); grips.push(bar);
     editing = { i, pid: pages[i].id, id: it.id, it: { ...it }, orig: it, area, grips };
-    area.addEventListener('input', moveText); area.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') commitText(); });
-    area.addEventListener('blur', () => setTimeout(() => editing?.area === area && commitText()));
-    port.append(area, ...grips); repaint(editing.pid); moveText(); area.focus();
+    area.addEventListener('input', () => { moveText(); reveal(); }); area.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') commitText(); });
+    area.addEventListener('blur', () => setTimeout(() => { if (editing?.area !== area) return; if (performance.now() - (bar.used || -1e4) < 500) return area.focus({ preventScroll: true }); commitText(); }));
+    for (const t of ['copy', 'cut']) area.addEventListener(t, () => { const text = area.value.slice(area.selectionStart, area.selectionEnd); if (text) { clipboard = [part(text)]; clipWords = text; setTimeout(updateBar); } }); // the iPad's own menu
+    area.addEventListener('paste', e => {
+      const got = fromEvent(e.clipboardData); if (!got || got.text && area.value.trim()) return; // words join the words already here
+      e.preventDefault(); const { pid, it: b } = editing; commitText(); insert(Promise.resolve(got), pid, b.x, b.y); // the first paste into an empty box, or a picture
+    });
+    // Return carries a list on, and ends it on an empty bullet. "- " at the start of a line begins one.
+    area.addEventListener('beforeinput', e => {
+      const a = area.selectionStart, from = area.value.lastIndexOf('\n', a - 1) + 1, line = area.value.slice(from, a), mark = BULLET.exec(line);
+      if (['insertLineBreak', 'insertParagraph'].includes(e.inputType) && mark) {
+        e.preventDefault(); const n = mark[0].replace(/\d+/, d => +d + 1);
+        if (line === mark[0] && !/^[^\n]/.test(area.value.slice(a))) area.setRangeText('', from, a, 'end'); else area.setRangeText('\n' + n, a, area.selectionEnd, 'end');
+      } else if (e.inputType === 'insertText' && e.data === ' ' && /^[-*]$/.test(line)) { e.preventDefault(); area.setRangeText('\t\u2022 ', from, a, 'end'); } else return;
+      moveText(); reveal();
+    });
+    // A quick drag scrolls the paper even when the text box fills the screen. Holding first leaves the caret and selection to the iPad.
+    let d = null;
+    area.addEventListener('touchstart', e => { d = e.touches.length === 1 && area.selectionStart === area.selectionEnd ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: performance.now(), on: null } : null; }, { passive: true });
+    area.addEventListener('touchmove', e => {
+      if (!d) return; const { clientX: x, clientY: y } = e.touches[0];
+      if (d.on === null) { if (Math.hypot(x - d.x, y - d.y) < 8) return; d.on = performance.now() - d.t < 300; }
+      if (!d.on) return; e.preventDefault(); view.x -= (x - d.x) / view.z; view.y -= (y - d.y) / view.z; d.x = x; d.y = y; place();
+    }, { passive: false });
+    port.append(area, ...grips); repaint(editing.pid); moveText(); area.focus({ preventScroll: true });
+    const n = at ? Ink.charAt(it, ...at) : it.text.length; area.setSelectionRange(n, n); reveal();
   }
+  /** The words selected in the open text box, as a text box of their own. */
+  function part(text) { const { fresh: _, rs: __, ...it } = editing.it; return { ...it, id: uid(), text, z: stamp() }; }
+  function editBar(i, it0) {
+    const bar = h('div', { class: 'selbar editbar' });
+    const some = fn => () => { const { area } = editing, a = area.selectionStart, b = area.selectionEnd; if (a === b) return toast('Select some words first: double-tap a word, then drag the handles.'); fn(area, a, b, area.value.slice(a, b)); };
+    const drop = (area, a, b) => { area.setRangeText('', a, b, 'start'); moveText(); };
+    const act = (name, label, fn) => h('button', { onclick: () => editing && fn() }, icon(name, 18), label);
+    setKids(bar,
+      sizer(() => (editing?.it || it0).size, n => { if (!editing) return; editing.it = textSize(pages[i], editing.it, n); moveText(); }),
+      h('button', { 'aria-label': 'Bullets', onclick: () => {
+        if (!editing) return; const { area } = editing, a = area.selectionStart, b = area.selectionEnd, n = bullets(area.value, a, b), grew = n.text.length - (n.to - n.from);
+        area.setRangeText(n.text, n.from, n.to, 'end'); if (a === b) area.setSelectionRange(Math.max(n.from, a + grew), Math.max(n.from, a + grew)); else area.setSelectionRange(n.from, n.from + n.text.length); moveText();
+      } }, '\u2022 Bullets'),
+      act('copy', 'Cut', some((area, a, b, text) => { copyItems([part(text)]); drop(area, a, b); updateBar(); toast('Cut. Press and hold where you want it.'); })),
+      act('copy', 'Copy', some((area, a, b, text) => { copyItems([part(text)]); updateBar(); toast('Copied. Press and hold where you want it.'); })),
+      act('text', 'Separate', some((area, a, b, text) => { // into its own box, picked up and ready to drag
+        const p = pages[editing.i], now = { ...editing.it, text: area.value }, words = text.replace(/^[ \n]+|\s+$/g, ''); if (!words.trim()) return;
+        let own = { ...part(words), x: r2(Math.min(p.w - 60, now.x + 20)), y: Ink.lineAt(now, a).top }; own = snug(hanging({ ...own, w: r2(Math.min(own.w, p.w - own.x)), y: onRule(p, own) }));
+        drop(area, a, b); commitText([own]); select(i, [p.items.find(x => x.id === own.id)]); toast('Drag it where you want it.');
+      })),
+      act('text', 'Select all', () => { editing.area.focus({ preventScroll: true }); editing.area.setSelectionRange(0, editing.area.value.length); }),
+      h('button', { class: 'done', onclick: () => commitText() }, 'Done'));
+    bar.addEventListener('pointerdown', e => { bar.used = performance.now(); e.preventDefault(); }); bar.addEventListener('click', () => { bar.used = performance.now(); });
+    return bar;
+  }
+  /** A text box no wider than its words. */
+  const snug = it => ({ ...it, w: r2(Math.min(it.w, Math.max(60, Math.max(...Ink.layout(it).lines.flatMap(l => l.segs.map(s => s.x + s.w - it.x))) + 12))) });
+  /** Where the on-screen keyboard starts, measured down the note. */
+  const keysTop = () => { const v = window.visualViewport; return v ? Math.min(vh, v.offsetTop + v.height - port.getBoundingClientRect().top) : vh; };
+  /** Scroll so the caret stays clear of the keyboard and the bar above it. */
+  function reveal() {
+    if (!editing) return; const { i, it, area } = editing, l = Ink.lineAt({ ...it, text: area.value }, area.selectionEnd), y = v => (v + tops[i] - view.y) * view.z, low = y(l.end) - (keysTop() - 70), high = 12 - y(l.top);
+    if (low > 0) view.y += low / view.z; else if (high > 0) view.y -= high / view.z; else return; place();
+  }
+  const onKeys = () => { if (editing) { moveText(); reveal(); } };
+  window.visualViewport?.addEventListener('resize', onKeys);
   function moveText() {
     if (!editing) return; const { i, it, area } = editing, p = pages[i], z = view.z; if (!p) return;
     Object.assign(area.style, { left: (it.x + left(p) - view.x) * z + 'px', top: (it.y + tops[i] - view.y) * z + 'px', width: it.w * z + 'px', font: `${it.bold ? 'bold ' : ''}${it.size * z}px/${it.lh || 1.3} ${Ink.FONT}`, textAlign: ['left', 'center', 'right'][it.al || 0], color: it.c, height: 'auto' });
     area.style.height = area.scrollHeight + 'px';
-    const [mg, wg] = editing.grips, L = parseFloat(area.style.left), T = parseFloat(area.style.top), H = area.offsetHeight;
-    Object.assign(mg.style, { left: L - 34 + 'px', top: T - 34 + 'px' }); Object.assign(wg.style, { left: L + it.w * z + 8 + 'px', top: T + H / 2 - 14 + 'px' });
+    const [mg, wg, bar] = editing.grips, L = parseFloat(area.style.left), T = parseFloat(area.style.top), H = area.offsetHeight;
+    Object.assign(mg.style, { left: L - 34 + 'px', top: T - 34 + 'px' }); Object.assign(wg.style, { left: L + it.w * z + 8 + 'px', top: Math.max(8, Math.min(vh - 40, T + H / 2 - 14)) + 'px' });
+    Object.assign(bar.style, { left: Math.max(6, (vw - bar.offsetWidth) / 2) + 'px', top: keysTop() - 56 + 'px' });
   }
-  function commitText() {
+  function commitText(more = []) {
     if (!editing) return; const { pid, it, orig, area, grips } = editing; editing = null; const text = area.value.replace(/\s+$/, ''); area.remove(); grips.forEach(g => g.remove());
-    const { fresh, ...old } = orig, { fresh: _, ...now } = it;
-    if (text === orig.text && now.x === old.x && now.y === old.y && now.w === old.w) return repaint(pid);
-    apply({ pid, remove: fresh ? [] : [old], add: text ? [Ink.restyle(now, text)] : [] });
+    const { fresh, ...old } = orig, { fresh: _, ...now } = hanging({ ...it, text });
+    setTimeout(() => closed || editing || place(), 350); // the paper settles once the keyboard has gone
+   
+    if (!more.length && text === orig.text && ['x', 'y', 'w', 'size'].every(k => now[k] === old[k])) return repaint(pid);
+    apply({ pid, remove: fresh ? [] : [old], add: [...(text ? [Ink.restyle({ ...now, text: it.text }, text)] : []), ...more] });
+    if (text) tooLong(pages.findIndex(p => p.id === pid), [{ ...now, text }]);
   }
 
   // ---------- ruler ----------
@@ -626,6 +717,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     let got, why; try { got = await from; } catch (e) { why = e.name === 'NotAllowedError' ? 'Your iPad did not share what you copied.' : e.message || e.name; }
     if (closed) return; if (!got) got = await pasteBox(why); // the iPad's own Paste always works in a text box
     if (!got || closed) return;
+    if (got.text && clipWords && clipboard.length && sameWords(got.text, clipWords)) { // copied here: keep its size and look
+      const i = pages.findIndex(p => p.id === pid), one = clipboard.length === 1 && !clipboard[0].rs ? clipboard[0] : null; if (i < 0) return;
+      if (!one) return paste(i, clipboard, 0, [x, y]); return insertText(one.text.replace(/^[ \n]+|\s+$/g, ''), pid, x, y, one);
+    }
     try { await (got.image ? insertImage(got.image, pid, x, y) : insertText(got.text, pid, x, y)); } catch (e) { toast(e.message || 'Could not paste'); }
   }
   function pasteBox(why) {
@@ -648,25 +743,28 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const s = Math.min(1, p.w * 0.6 / im.w, p.h * 0.6 / im.h), w = r2(im.w * s), hh = r2(im.h * s), fit = (v, size, max) => r2(Math.max(0, Math.min(max - size, v)));
     put(pid, { id: uid(), t: 'i', asset: im.asset, x: fit(x - w / 2, w, p.w), y: fit(y - hh / 2, hh, p.h), w, h: hh, l: layer, z: stamp() });
   }
-  async function insertText(text, pid, x, y) {
-    const p = pages.find(q => q.id === pid); if (!p) return; const o = prefs.text, M = 36, size = 10; // pasted text is always size 10
-    const lh = ruled(p) ? 24 / size : undefined; // one line of text to each ruled line
-    const box = (t, bx, by, w) => { const it = { id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, ...(lh && { lh }), c: o.c, bold: o.bold, l: layer, z: stamp() }; return { ...it, y: onRule(p, it) }; }, tall = it => Ink.bounds(it).h;
-    x = Math.max(8, Math.min(x, p.w - Math.min(260, p.w - 16) - 8)); let it = box(text, x, 0, Math.min(440, p.w - x - 8)), hh = tall(it);
-    const wide = Math.max(...Ink.layout(it).lines.flatMap(l => l.segs.map(s => s.x + s.w - it.x))); it = { ...it, w: r2(Math.min(it.w, Math.max(60, wide + 12))) }; // no wider than its text
-    if (hh <= p.h - 16) { const at = { ...it, y: r2(Math.max(8, Math.min(y, p.h - hh - 8))) }; return put(pid, { ...at, y: onRule(p, at) }); }
-    // Too long for a box here: use the full width and carry on over new pages.
-    const full = t => box(t, M, M, p.w - 2 * M), parts = [];
+  async function insertText(text, pid, x, y, like) {
+    const p = pages.find(q => q.id === pid); if (!p) return; const o = like || prefs.text, M = 36, size = like?.size || 10; // text from elsewhere is always size 10
+    const lh = ruleFor(p, size); // one line of text to each ruled line
+    const box = (t, bx, by, w) => { const it = { id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, ...(lh && { lh }), c: o.c, bold: o.bold, l: layer, z: stamp() }; return hanging({ ...it, y: Math.max(0, onRule(p, it)) }); }, tall = it => Ink.bounds(it).h;
+    text = text.replace(/\r\n?/g, '\n').replace(/^[ \t]*[\u2022\u25aa\u25cf\u2023\u00b7][ \t]+/gm, '\t\u2022 '); // lists from other apps become lists here
+    x = Math.max(8, Math.min(x, p.w - Math.min(260, p.w - 16) - 8)); y = Math.max(8, y - size * 0.6);
+    let it = snug(box(text, x, y, Math.min(440, p.w - x - 8)));
+    const over = it.y + tall(it) - (p.h - 8);
+    if (over > 0 && over <= 48) it = { ...it, y: onRule(p, { ...it, y: Math.max(0, it.y - over - 12) }) }; // just short of room: start a little higher
+    if (over <= 48) return put(pid, it);
+    // Too long for the space here: it starts where the finger was and carries on over new pages straight after this one.
+    x = Math.min(x, Math.max(M, p.w - M - 400)); const parts = [], first = t => box(t, x, y, p.w - x - M), full = t => box(t, M, M, p.w - 2 * M);
     while (text) {
-      let lo = 1, hi = text.length; while (lo < hi) { const m = Math.ceil((lo + hi) / 2); tall(full(text.slice(0, m))) <= p.h - 2 * M ? lo = m : hi = m - 1; }
+      const make = parts.length ? full : first; let lo = 1, hi = Math.min(text.length, 12000);
+      while (lo < hi) { const m = Math.ceil((lo + hi) / 2), b = make(text.slice(0, m)); b.y + tall(b) <= p.h - (parts.length ? M : 8) ? lo = m : hi = m - 1; }
       if (lo < text.length) { const cut = Math.max(text.lastIndexOf('\n', lo), text.lastIndexOf(' ', lo)); if (cut > lo * 0.6) lo = cut; }
-      parts.push(text.slice(0, lo)); text = text.slice(lo).replace(/^\s+/, '');
+      parts.push(make(text.slice(0, lo).trimEnd())); text = text.slice(lo).replace(/^[ \n]+/, '');
     }
-    const i = pages.findIndex(q => q.id === pid), blank = p.bg ? { tpl: 'blank' } : { tpl: p.tpl, paper: p.paper };
-    const more = parts.slice(p.items.length ? 0 : 1).map(t => Store.newPage({ w: p.w, h: p.h, ...blank, items: [{ ...full(t), u: stamp() }] }));
-    if (!p.items.length) apply({ pid, remove: [], add: [full(parts[0])] });
-    if (more.length) { await Store.addPages(note, more, i + 1); touched = true; await reload(); if (parts.length === more.length) jump(i + 1); }
-    toast(`Pasted over ${parts.length} pages`);
+    const i = pages.findIndex(q => q.id === pid), blank = p.bg ? { tpl: 'blank' } : { tpl: p.tpl === 'lined' ? 'full' : p.tpl, paper: p.paper };
+    const more = parts.slice(1).map(t => Store.newPage({ w: p.w, h: p.h, ...blank, items: [{ ...t, u: stamp() }] }));
+    if (more.length) { await Store.addPages(note, more, i + 1); touched = true; await reload(); }
+    put(pid, parts[0]); if (more.length) toast(more.length === 1 ? 'The rest is on the next page.' : `The rest is on the next ${more.length} pages.`);
   }
 
   async function addImage() {
@@ -809,7 +907,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const onKey = e => {
     if (e.target.closest('input,textarea,dialog') || document.querySelector('dialog')) return; const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
     if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? step(redo, undo) : step(undo, redo); }
-    else if (mod && k === 'c' && sel) { clipboard = structuredClone(sel.items); updateBar(); } else if (mod && k === 'v' && clipboard.length) { e.preventDefault(); paste(place.cur, clipboard); }
+    else if (mod && k === 'c' && sel) { copyItems(sel.items); updateBar(); } else if (mod && k === 'v' && clipboard.length && !clipWords) { e.preventDefault(); paste(place.cur, clipboard); }
     else if (!mod && (k === 'backspace' || k === 'delete') && sel) { e.preventDefault(); removeSelection(); }
     else if (!mod && { p: 1, h: 1, e: 1, l: 1, t: 1 }[k]) setTool({ p: 'pen', h: 'hl', e: 'eraser', l: 'lasso', t: 'text' }[k]);
   };
@@ -821,7 +919,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   async function close() {
     if (closed) return; if (gesture) cancel(); commitText(); closed = true; stopPlay();
     if (Audio.recording()) await Audio.stop().catch(() => toast('The recording could not be saved'));
-    ro.disconnect(); unpress(); document.querySelector('.menu')?.remove(); document.removeEventListener('paste', onPaste); document.removeEventListener('keydown', onKey); Store.events.removeEventListener('remote-change', onRemote); Store.events.removeEventListener('recording', onRec);
+    ro.disconnect(); unpress(); document.querySelector('.menu')?.remove(); document.removeEventListener('paste', onPaste); window.visualViewport?.removeEventListener('resize', onKeys); document.removeEventListener('keydown', onKey); Store.events.removeEventListener('remote-change', onRemote); Store.events.removeEventListener('recording', onRec);
     mounted.forEach(v => { v.bg.width = v.ink.width = 0; }); live.width = 0;
     if (touched) await Store.del('thumbs', note.id).catch(() => {});
     Sync.setOpenNote(null); onClose();

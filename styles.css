@@ -58,3 +58,6 @@ dialog{border:0;border-radius:16px;background:var(--bg);color:var(--text);paddin
 .holdring{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:3px solid var(--accent);pointer-events:none;z-index:5;animation:hold .38s linear forwards}@keyframes hold{from{transform:scale(1.6);opacity:0}to{transform:scale(1);opacity:.9}}
 .port .grip{position:absolute;z-index:6;width:28px;height:28px;border-radius:50%;background:#2f6fed;color:#fff;display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;touch-action:none;cursor:grab;box-shadow:0 1px 4px #0005}
 .holdring.ready{background:#2f6fed33}
+.selbar .sizenow{align-self:center;min-width:26px;text-align:center;font-weight:600}.selbar .less,.selbar .more{min-width:44px;font-weight:600}.selbar .less{font-size:13px}.selbar .more{font-size:18px}.editbar{z-index:7}.editbar .done{color:var(--accent);font-weight:600}
+.port textarea{tab-size:2;-moz-tab-size:2}
+.port textarea{color-scheme:light}.port textarea::selection{background:#2f6fed55}

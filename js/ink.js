@@ -78,14 +78,14 @@ export function layout(it) {
   const push = (a, b, shift = 0) => {
     b = trimmed(a, b); const segs = split(a, b), size = Math.max(...(segs.length ? segs : [runs.find(r => r.to > a)]).map(s => s.size)), w = segs.reduce((s, p) => s + p.w, 0);
     let x = it.x + shift + (it.al === 1 ? (it.w - shift - w) / 2 : it.al === 2 ? it.w - shift - w : 0); for (const s of segs) { s.x = x; x += s.w; }
-    lines.push({ y: y + size * base, segs }); y += size * lh;
+    lines.push({ y: y + size * base, segs, from: a, top: y, end: y + size * lh }); y += size * lh;
   };
   for (const para of it.text.split('\n')) {
     let from = pos, end = pos, shift = 0, body = para, mark = null;
     const list = /^(\t+)([\u2022\u25e6]|\d{1,3}\.) /.exec(para), step = it.li || it.size * 3.6;
     if (list) {
       shift = Math.min(step * (0.5 + list[1].length / 2), it.w * 0.6); from = end = pos + list[0].length; body = para.slice(list[0].length);
-      [mark] = split(pos + list[1].length, from - 1); mark.x = it.x + shift - Math.max(step * 0.36, mark.w + step * 0.08);
+      [mark] = split(pos + list[1].length, from - 1); mark.mark = true; mark.x = it.x + shift - Math.max(step * 0.36, mark.w + step * 0.08);
     }
     const room = it.w - shift, first = lines.length;
     for (const word of body.split(/(?<=\s)/)) {
@@ -100,6 +100,17 @@ export function layout(it) {
   wrapCache.set(it, out = { lines, h: Math.max(it.size, y - it.y) });
   return out;
 }
+/** The place in a text box's words nearest to a point on the page. */
+export function charAt(it, x, y) {
+  const { lines } = layout(it), l = lines.find(q => y < q.end) || lines.at(-1); let n = l.from;
+  for (const s of l.segs) {
+    if (s.mark) continue; measure.font = css(s); let at = s.x;
+    for (const ch of s.text) { const w = measure.measureText(ch).width; if (x < at + w / 2) return n; at += w; n += ch.length; }
+  }
+  return n;
+}
+/** The line of a text box that holds the character at n. */
+export const lineAt = (it, n) => { const { lines } = layout(it); return lines.findLast(l => l.from <= n) || lines[0]; };
 /** Keep the styles of the text that stayed when a text box is edited. */
 export function restyle(it, text) {
   if (!it.rs) return { ...it, text };

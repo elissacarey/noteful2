@@ -40,7 +40,7 @@ Press a folder for a moment, then drag it, in the sidebar or under **My notes**.
 
 ## Paste from another app or your computer
 
-Inside a note, press and hold a finger where you want it until a ring closes around it, then lift your finger. For something copied in another app, iPadOS shows its own small **Paste** bubble: tap it. Text copied in this app pastes at once. You can also choose **Paste** from the **More** menu. If the iPad does not share what you copied, a box opens: tap it, tap **Paste**, and it goes onto the page. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for one page continues on new pages. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
+Inside a note, press and hold a finger where you want it until a ring closes around it, then lift your finger. For something copied in another app, iPadOS shows its own small **Paste** bubble: tap it. Text copied in this app pastes at once. You can also choose **Paste** from the **More** menu. If the iPad does not share what you copied, a box opens: tap it, tap **Paste**, and it goes onto the page. Text becomes a text box you can edit, and a picture can be moved and resized. Text too long for the space starts where you held and carries on over new pages straight after. iPadOS may ask once more before it shares what you copied. To paste something copied on a Mac, both devices need the same Apple Account, with Bluetooth, Wi-Fi and Handoff on.
 
 ## Add pages and sections
 
@@ -60,7 +60,7 @@ Inside a note, tap the trash button at the top to delete the page you are on, or
 
 ## Edit and arrange text and pictures
 
-Tap typed or pasted text with your finger to select it. Drag it from anywhere to move it, and drag the dot at its corner to make it wider or narrower. Tap it again, or tap **Edit**, to change the words: there the iPad's own selection works, so you can select part of the text to copy, cut or delete. **Copy** and **Delete** in the bar above work on the whole box. Tap a picture or screenshot with your finger to select it: drag it to move it, and drag the dot at its corner to resize it. Pasted text is size 10, and on lined paper each line sits on a ruled line. To move text or a picture to another page, drag it onto that page: near the top or bottom of the screen the note scrolls along with it.
+Tap typed or pasted text with your finger to select it. Drag it from anywhere to move it, and drag the dot at its corner to make it wider or narrower. The bar has **Edit**, **A−** and **A+** for the size, **Bullets**, **Cut**, **Copy** and **Delete** for the whole box. Tap the text again to change the words. While editing, select part of the text and use **Cut**, **Copy** or **Separate** (which lifts that part into its own box, ready to drag). To put a cut or copied piece on any page, press and hold there. Return carries a bulleted list on, and Return on an empty bullet ends it. Tap a picture or screenshot with your finger to select it: drag it to move it, and drag the dot at its corner to resize it. Pasted text is size 10, and on lined paper each line sits on a ruled line. To move text or a picture to another page, drag it onto that page: near the top or bottom of the screen the note scrolls along with it.
 
 ## Scribble to delete
 
