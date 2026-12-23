@@ -523,6 +523,27 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     else { const s = Math.max(0.1, Math.hypot(x - b.x, y - b.y) / Math.hypot(b.w, b.h)); sel.f = { s, x: b.x * (1 - s), y: b.y * (1 - s) }; }
     placeSelbar();
   }
+  /** The page at a height in the note, or the closest one. */
+  const nearest = y => { let best = 0, d = Infinity; pages.forEach((p, k) => { const e = Math.max(tops[k] - y, y - tops[k] - p.h, 0); if (e < d) { d = e; best = k; } }); return best; };
+  /** Shift things together so that none of them ends up out of sight past the edge of the page. */
+  function inside(p, items) {
+    const b = Ink.unionBounds(items), side = items.every(x => x.t === 't') ? Math.min(60, b.w) : b.w; // a wide text box may hang over the side
+    const x = Math.max(Math.min(0, side - b.w), Math.min(Math.max(0, p.w - side), b.x)), y = Math.max(0, Math.min(p.h - b.h, b.y));
+    return x === b.x && y === b.y ? items : items.map(i => Ink.transform(i, { x: x - b.x, y: y - b.y, s: 1 }));
+  }
+  /** Bring back text and pictures that were dragged off their page before moving between pages worked: they are still saved, but out of sight. */
+  function rescue() {
+    const on = new Set();
+    pages.forEach((p, i) => {
+      for (const it of p.items.filter(x => x.t === 't' || x.t === 'i')) {
+        const b = Ink.bounds(it), w = Math.min(b.x + b.w, p.w) - Math.max(b.x, 0), hh = Math.min(b.y + b.h, p.h) - Math.max(b.y, 0);
+        if (!(b.w > 0 && b.h > 0) || w > 0 && hh > 0 && w * hh > b.w * b.h * 0.1) continue;
+        const j = nearest(tops[i] + b.y + b.h / 2), to = pages[j], [back] = inside(to, [Ink.transform(it, { x: left(p) - left(to), y: tops[i] - tops[j], s: 1 })]);
+        apply({ pid: p.id, remove: [it], add: [] }, false); apply({ pid: to.id, remove: [], add: [{ ...back, z: stamp() }] }, false); on.add(j + 1);
+      }
+    });
+    const list = [...on].sort((a, b) => a - b); if (list.length) toast(`Brought back what had slipped off the page: see page ${list.join(', ')}.`);
+  }
   function endSelection(g) {
     const f = sel.f, one = sel.items.length === 1 ? sel.items[0] : null;
     if (sel.wide) { const w = sel.wide; sel.wide = 0; if (w !== one.w) return replace([{ ...one, w }]); return endLive(); }
@@ -533,10 +554,11 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     }
     let moved = sel.items.map(i => Ink.transform(i, f));
     // Dropped over another page: it goes onto that page.
-    const b = selBox(), from = pages[sel.i], cy = tops[sel.i] + b.y + b.h / 2, j = pages.findIndex((p, k) => cy >= tops[k] - GAP / 2 && cy < tops[k] + p.h + GAP / 2);
-    if (j >= 0 && j !== sel.i) {
+    const b = selBox(), from = pages[sel.i], top = tops[sel.i] + b.y, under = g.last ? nearest(g.last[1] / view.z + view.y) : sel.i;
+    const shown = Math.min(top + b.h, tops[under] + pages[under].h) - Math.max(top, tops[under]), j = g.sel !== 'move' ? sel.i : shown > Math.min(b.h, pages[under].h) / 3 ? under : nearest(top + b.h / 2);
+    if (j !== sel.i) {
       const to = pages[j], dx = left(from) - left(to), dy = tops[sel.i] - tops[j], s = sel;
-      moved = moved.map(i => ({ ...Ink.transform(i, { x: dx, y: dy, s: 1 }), z: stamp() }));
+      moved = inside(to, moved.map(i => ({ ...Ink.transform(i, { x: dx, y: dy, s: 1 }), z: stamp() })));
       moved = moved.map(i => i.t === 't' ? { ...i, y: onRule(to, i) } : i);
       sel = null; selbar.hidden = true;
       for (const it of moved) if (it.asset && !note.assets.includes(it.asset)) note.assets.push(it.asset);
@@ -544,6 +566,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       undo.push({ pid: s.pid, remove: s.items, add: [], also: [{ pid: to.id, remove: [], add: moved }] }); redo = []; updateBar();
       return select(j, moved.map(n => to.items.find(x => x.id === n.id)));
     }
+    if (g.sel === 'move') moved = inside(from, moved);
     replace(moved.map(i => i.t === 't' ? { ...i, y: onRule(from, i) } : i));
   }
   function drawOverlay() {
@@ -711,7 +734,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const at = [pages[i].id, ...toPage(i, ...pt)], rows = 1 + (clipboard.length > 0);
     menu({ getBoundingClientRect: () => ({ right: e.clientX + 100, bottom: e.clientY - 42 * rows - (e.pointerType === 'mouse' ? 0 : 44) }) }, [
       ['paste', 'Paste', () => insert(readClipboard(), ...at)],
-      clipboard.length && ['copy', 'Paste copied ink', () => paste(pages.findIndex(p => p.id === at[0]), clipboard)]]);
+      clipboard.length && ['copy', 'Paste what I cut or copied here', () => paste(pages.findIndex(p => p.id === at[0]), clipboard, 0, at.slice(1))]]);
   }
   async function insert(from, pid, x, y) {
     let got, why; try { got = await from; } catch (e) { why = e.name === 'NotAllowedError' ? 'Your iPad did not share what you copied.' : e.message || e.name; }
@@ -926,6 +949,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   measure(); updateBar(); onRec(); ro.observe(port); resize();
   if (pageId) { const i = pages.findIndex(p => p.id === pageId); spot ? showSpot(i, spot) : jump(i); }
+  rescue();
   return { close };
 }
 
