@@ -61,3 +61,9 @@ dialog{border:0;border-radius:16px;background:var(--bg);color:var(--text);paddin
 .selbar .sizenow{align-self:center;min-width:26px;text-align:center;font-weight:600}.selbar .less,.selbar .more{min-width:44px;font-weight:600}.selbar .less{font-size:13px}.selbar .more{font-size:18px}.editbar{z-index:7}.editbar .done{color:var(--accent);font-weight:600}
 .port textarea{tab-size:2;-moz-tab-size:2}
 .port textarea{color-scheme:light}.port textarea::selection{background:#2f6fed55}
+.placebar{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:8;display:flex;align-items:center;gap:6px;padding:0 6px 0 16px;background:var(--accent);color:#fff;border-radius:22px;box-shadow:0 4px 16px #0004;white-space:nowrap;pointer-events:none}.placebar[hidden]{display:none}.placebar button{pointer-events:auto;border:0;background:none;color:#fff;font-weight:600;min-height:44px}
+.selbar .sq{min-width:42px;padding:0 8px;font-size:17px}.selbar .sq b{font-weight:800}.selbar .sq i{font-family:Georgia,serif;font-size:18px}.selbar .sq[aria-pressed=true]{background:var(--soft);color:var(--accent)}
+.echo{position:absolute;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;overflow:hidden}.echo[hidden]{display:none}
+@supports(-webkit-touch-callout:none){.echo{padding:0 3px;box-sizing:border-box}}
+.chip.again{position:sticky;right:0;margin-left:auto;flex:none;background:var(--accent);color:#fff;border-color:transparent;z-index:1}
+.editbar>button{padding:0 10px}.editbar .done{position:sticky;right:0;background:var(--card)}

@@ -18,15 +18,29 @@ const DEFAULTS = {
 // How hard Pencil must press before it leaves ink (0 to 1; ordinary writing is about 0.2 to 0.4).
 const TOUCH = { light: [0.025, 'Light: shows the faintest touch'], normal: [0.08, 'Normal'], firm: [0.14, 'Firm: ignores more stray marks'] };
 const SIZES = { pen: [1, 1.8, 3, 5], pencil: [1, 1.4, 2.2, 3.5], hl: [8, 14, 22], tape: [14, 22, 34], text: [12, 16, 22, 32] };
-let clipboard = [], clipWords = null; // what was copied in this app, and its words as they went to the iPad's clipboard
+let clipboard = [], clipWords = null, placing = false; // placing: the next finger tap puts it there. What was copied in this app, and its words as they went to the iPad's clipboard
 const TEXT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48], sameWords = (a, b) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
-const BULLET = /^\t+(?:[\u2022\u25e6]|\d{1,3}\.) /, hanging = it => it.li || !/^\t+[\u2022\u25e6]/m.test(it.text) ? it : { ...it, li: Math.round(it.size * 18) / 10 };
-/** Put a bullet before each line from a to b, or take them away when every line has one. */
-function bullets(text, a, b) {
-  const from = text.lastIndexOf('\n', a - 1) + 1, end = text.indexOf('\n', Math.max(a, b - (b > a && text[b - 1] === '\n'))), to = end < 0 ? text.length : end, lines = text.slice(from, to).split('\n');
-  const full = lines.length > 1 ? lines.filter(l => l.trim()) : lines, off = full.length > 0 && full.every(l => BULLET.test(l));
-  return { from, to, text: lines.map(l => off ? l.replace(BULLET, '') : !l.trim() && lines.length > 1 || BULLET.test(l) ? l : '\t\u2022 ' + l.replace(/^\s*(?:[-*\u2022\u25e6\u25aa\u25cf\u00b7]\s+)?/, '')).join('\n') };
+const BULLET = /^\t+(?:[\u2022\u25e6]|\d{1,3}\.) /, hanging = it => it.li || !/^\t/m.test(it.text) ? it : { ...it, li: Math.round(it.size * 18) / 10, tb: 1 };
+const rich = it => !!it.rs?.some(r => r.s || r.f); // imported text with its own fonts and sizes
+/** Change the lines from a to b, one by one so that bold and italic stay on their words. */
+function editLines(it, a, b, change) {
+  const { text } = it, from = text.lastIndexOf('\n', a - 1) + 1, end = text.indexOf('\n', Math.max(a, b - (b > a && text[b - 1] === '\n'))), to = end < 0 ? text.length : end, lines = text.slice(from, to).split('\n'), next = change(lines);
+  let out = it, at = to;
+  for (let k = lines.length - 1; k >= 0; k--) { at -= lines[k].length; if (next[k] !== lines[k]) out = Ink.restyle(out, out.text.slice(0, at) + next[k] + out.text.slice(at + lines[k].length)); at--; }
+  return { it: next.some(l => l[0] === '\t') ? { ...hanging(out), tb: 1 } : out, from, to, text: next.join('\n') };
 }
+/** Put a bullet before each line, or take them away when every line has one. */
+function bullets(lines) {
+  const full = lines.length > 1 ? lines.filter(l => l.trim()) : lines, off = full.length > 0 && full.every(l => BULLET.test(l));
+  return lines.map(l => off ? l.replace(BULLET, '') : !l.trim() && lines.length > 1 || BULLET.test(l) ? l : '\t\u2022 ' + l.replace(/^\s*(?:[-*\u2022\u25e6\u25aa\u25cf\u00b7]\s+)?/, ''));
+}
+const indent = lines => lines.map(l => !l.trim() && lines.length > 1 || /^\t{6}/.test(l) ? l : '\t' + l);
+const outdent = lines => lines.map(l => BULLET.test(l) && !/^\t\t/.test(l) ? l : l.replace(/^\t/, ''));
+/** The style buttons, the same on a whole text box and on words being edited. */
+const styleButtons = (style, lines) => [
+  h('button', { class: 'sq', 'aria-label': 'Bold', onclick: () => style('b') }, h('b', {}, 'B')), h('button', { class: 'sq', 'aria-label': 'Italic', onclick: () => style('i') }, h('i', {}, 'I')),
+  h('button', { class: 'sq', 'aria-label': 'Bullets', onclick: () => lines(bullets) }, '\u2022\u2009\u2261'),
+  h('button', { class: 'sq', 'aria-label': 'Indent less', onclick: () => lines(outdent) }, '\u21e4'), h('button', { class: 'sq', 'aria-label': 'Indent more', onclick: () => lines(indent) }, '\u21e5')];
 function copyItems(items) {
   clipboard = structuredClone(items); clipWords = null; const words = items.filter(x => x.t === 't').map(x => x.text).join('\n\n');
   if (words) navigator.clipboard?.writeText(words).then(() => { clipWords = words; }).catch(() => {}); // so it can be pasted in other apps too
@@ -220,7 +234,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     press = setTimeout(() => {
       press = 0; if (penDown && e.pointerType === 'touch' || gesture?.sel) return unpress();
       if (gesture) cancel(); fingers.clear(); nav = null;
-      if (clipboard.length && !clipWords) { unpress(); return pasteMenu(e); } // copied ink: offer both kinds
+      if (clipboard.length && !clipWords && !placing) { unpress(); return pasteMenu(e); } // copied ink: offer both kinds
       // Paste as the finger lifts: reading the clipboard must happen in a touch, and the iPad then shows its own Paste bubble.
       armed = { id: e.pointerId, e }; ring.hidden = false; ring.classList.add('ready');
     }, 420);
@@ -295,7 +309,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function zoomAt(x, y, f) { const wx = x / view.z + view.x, wy = y / view.z + view.y; view.z = Math.max(0.3, Math.min(8, view.z * f)); view.x = wx - x / view.z; view.y = wy - y / view.z; place(); }
 
   function tap(pt, was) { // a finger tap that is not drawing
-    const i = pageAt(...pt, true); if (i == null) return deselect();
+    const i = pageAt(...pt, true); if (placing && i != null) return placeAt(i, ...toPage(i, ...pt)); if (i == null) return deselect();
     const [x, y] = toPage(i, ...pt), near = visible(pages[i]).filter(s => s.t === 's' && Ink.touches(s, x, y, 5 / view.z));
     const tape = near.findLast(s => s.tool === 'tape');
     if (tape) { revealed.has(tape.id) ? revealed.delete(tape.id) : revealed.add(tape.id); return repaint(pages[i].id); }
@@ -330,6 +344,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
 
   function begin(e, pt) {
     const was = editing; commitText();
+    if (placing && e.pointerType === 'mouse') { const i = pageAt(...pt, true); if (i != null) return placeAt(i, ...toPage(i, ...pt)); }
     const tool = e.buttons & 32 ? 'eraser' : prefs.tool;
     if (was && tool === 'text') return; // this tap only finished the last text box
     if (sel) { if (beginSelection(e, pt)) return; deselect(); if (tool !== 'lasso') { /* carry on drawing */ } }
@@ -473,11 +488,12 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     setKids(selbar,
       one ? act('text', 'Edit', () => { const s = sel; deselect(); editText(s.i, s.items[0]); }) : '',
       words ? sizer(() => sel.items.find(x => x.t === 't').size, n => { replace(sel.items.map(x => x.t === 't' ? textSize(pages[sel.i], x, n) : x)); tooLong(sel.i, sel.items); }) : '',
-      words ? h('button', { 'aria-label': 'Bullets', onclick: () => { replace(sel.items.map(x => x.t === 't' ? hanging(Ink.restyle(x, bullets(x.text, 0, x.text.length).text)) : x)); tooLong(sel.i, sel.items); } }, '\u2022 Bullets') : '',
-      act('copy', 'Cut', () => { copyItems(sel.items); removeSelection(); updateBar(); toast('Cut. Press and hold where you want it.'); }),
-      h('button', { onclick: e => { const row = h('div', { class: 'swatches' }, COLORS.map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': `Color ${c}`, onclick: () => replace(sel.items.map(x => x.t === 'i' ? x : { ...x, c, ...(x.fill && { fill: c }), ...(x.rs && { rs: x.rs.map(({ c: _, ...r }) => r) }) })) }))); setKids(selbar, row); } }, 'Color'),
-      act('copy', 'Copy', () => { copyItems(sel.items); toast('Copied. Press and hold where you want it.'); deselect(); updateBar(); }),
-      act('copy', 'Duplicate', () => { const items = sel.items; const i2 = sel.i; deselect(); paste(i2, items, 14); }),
+      words ? styleButtons(k => { const on = !sel.items.every(x => x.t !== 't' || Ink.hasStyle(x, 0, x.text.length, k)); replace(sel.items.map(x => x.t === 't' ? Ink.setStyle(x, 0, x.text.length, k, on) : x)); },
+        fn => { replace(sel.items.map(x => x.t === 't' ? editLines(x, 0, x.text.length, fn).it : x)); tooLong(sel.i, sel.items); }) : '',
+      act('copy', 'Cut', () => { copyItems(sel.items); removeSelection(); updateBar(); setPlacing(true); }),
+      items.some(x => x.t !== 'i') && h('button', { onclick: e => { const row = h('div', { class: 'swatches' }, COLORS.map(c => h('button', { class: 'swatch', style: { background: c }, 'aria-label': `Color ${c}`, onclick: () => replace(sel.items.map(x => x.t === 'i' ? x : { ...x, c, ...(x.fill && { fill: c }), ...(x.rs && { rs: x.rs.map(({ c: _, ...r }) => r) }) })) }))); setKids(selbar, row); } }, 'Color'),
+      act('copy', 'Copy', () => { copyItems(sel.items); deselect(); updateBar(); setPlacing(true); }),
+      !one && act('copy', 'Duplicate', () => { const items = sel.items; const i2 = sel.i; deselect(); paste(i2, items, 14); }),
       note.layers.length > 1 && act('layers', 'Layer', e => menu(e.currentTarget, note.layers.map(l => ['layers', l.name, () => replace(sel.items.map(x => ({ ...x, l: l.id })))]))),
       act('trash', 'Delete', removeSelection));
     selbar.hidden = false; placeSelbar();
@@ -491,10 +507,10 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   /** Line spacing that gives each line of text a ruled line, or two for large text. */
   const ruleFor = (p, size) => ruled(p) ? 24 * Math.ceil(size * 1.15 / 24) / size : undefined;
   function textSize(p, it, size) {
-    if (it.rs) return { ...it, size }; // text with styles of its own keeps its spacing
+    if (rich(it)) return { ...it, size }; // text with sizes of its own keeps its spacing
     const { lh: _, li: __, ...o } = it, lh = ruleFor(p, size), n = { ...o, size, ...(lh && { lh }) }; return hanging({ ...n, y: Math.max(0, onRule(p, n)) });
   }
-  const tooLong = (i, items) => { if (items.some(x => x.t === 't' && Ink.bounds(x).y + Ink.bounds(x).h > pages[i].h + 4)) toast('Some of this text runs past the bottom of the page. Tap Edit, select that part and tap Cut, then press and hold on another page.'); };
+  const tooLong = (i, items) => { if (items.some(x => x.t === 't' && Ink.bounds(x).y + Ink.bounds(x).h > pages[i].h + 4)) toast('Some of this text runs past the bottom of the page. Tap Edit, select that part and tap Cut, then tap where it should go.'); };
   function removeSelection() { if (!sel) return; const s = sel; deselect(); apply({ pid: s.pid, remove: s.items, add: [] }); }
   function replace(next) { const s = sel; sel = null; apply({ pid: s.pid, remove: s.items, add: next }); select(s.i, next.map(n => pages[s.i].items.find(x => x.id === n.id))); }
   function deselect() { if (!sel) return; const pid = sel.pid; sel = null; selbar.hidden = true; repaint(pid); drawOverlay(); }
@@ -606,18 +622,18 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       });
       return g;
     };
-    const grips = [grip('move', 'Move text box', '\u2725'), grip('width', 'Change text box width', '\u2194')], bar = editBar(i, it); grips.push(bar);
-    editing = { i, pid: pages[i].id, id: it.id, it: { ...it }, orig: it, area, grips };
-    area.addEventListener('input', () => { moveText(); reveal(); }); area.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') commitText(); });
+    const grips = [grip('move', 'Move text box', '\u2725'), grip('width', 'Change text box width', '\u2194')], bar = editBar(i, it), echo = h('div', { class: 'echo', 'aria-hidden': 'true', hidden: true }); grips.push(bar, echo);
+    editing = { i, pid: pages[i].id, id: it.id, it: { ...it }, orig: it, area, grips, echo };
+    area.addEventListener('input', () => { moveText(); reveal(); }); area.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') commitText(); else if ((e.metaKey || e.ctrlKey) && /^[bi]$/.test(e.key)) { e.preventDefault(); bar.querySelectorAll('.sq')[+(e.key === 'i')].click(); } });
     area.addEventListener('blur', () => setTimeout(() => { if (editing?.area !== area) return; if (performance.now() - (bar.used || -1e4) < 500) return area.focus({ preventScroll: true }); commitText(); }));
-    for (const t of ['copy', 'cut']) area.addEventListener(t, () => { const text = area.value.slice(area.selectionStart, area.selectionEnd); if (text) { clipboard = [part(text)]; clipWords = text; setTimeout(updateBar); } }); // the iPad's own menu
+    for (const t of ['copy', 'cut']) area.addEventListener(t, () => { const text = area.value.slice(area.selectionStart, area.selectionEnd); if (text) { clipboard = [part(text)]; clipWords = text; setTimeout(() => { updateBar(); setPlacing(true); }); } }); // the iPad's own menu
     area.addEventListener('paste', e => {
       const got = fromEvent(e.clipboardData); if (!got || got.text && area.value.trim()) return; // words join the words already here
       e.preventDefault(); const { pid, it: b } = editing; commitText(); insert(Promise.resolve(got), pid, b.x, b.y); // the first paste into an empty box, or a picture
     });
     // Return carries a list on, and ends it on an empty bullet. "- " at the start of a line begins one.
     area.addEventListener('beforeinput', e => {
-      const a = area.selectionStart, from = area.value.lastIndexOf('\n', a - 1) + 1, line = area.value.slice(from, a), mark = BULLET.exec(line);
+      const a = area.selectionStart, from = area.value.lastIndexOf('\n', a - 1) + 1, line = area.value.slice(from, a), mark = BULLET.exec(line) || /^\t+/.exec(line);
       if (['insertLineBreak', 'insertParagraph'].includes(e.inputType) && mark) {
         e.preventDefault(); const n = mark[0].replace(/\d+/, d => +d + 1);
         if (line === mark[0] && !/^[^\n]/.test(area.value.slice(a))) area.setRangeText('', from, a, 'end'); else area.setRangeText('\n' + n, a, area.selectionEnd, 'end');
@@ -632,31 +648,42 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       if (d.on === null) { if (Math.hypot(x - d.x, y - d.y) < 8) return; d.on = performance.now() - d.t < 300; }
       if (!d.on) return; e.preventDefault(); view.x -= (x - d.x) / view.z; view.y -= (y - d.y) / view.z; d.x = x; d.y = y; place();
     }, { passive: false });
-    port.append(area, ...grips); repaint(editing.pid); moveText(); area.focus({ preventScroll: true });
+    port.append(echo, area, ...grips.slice(0, 3)); repaint(editing.pid); moveText(); area.focus({ preventScroll: true });
     const n = at ? Ink.charAt(it, ...at) : it.text.length; area.setSelectionRange(n, n); reveal();
   }
   /** The words selected in the open text box, as a text box of their own. */
-  function part(text) { const { fresh: _, rs: __, ...it } = editing.it; return { ...it, id: uid(), text, z: stamp() }; }
+  function part(text, a = editing.area.selectionStart) { const { fresh: _, rs, ...it } = editing.it; return { ...it, id: uid(), text, z: stamp(), ...(rs && { rs: Ink.runsIn(editing.it, a, a + text.length) }) }; }
   function editBar(i, it0) {
     const bar = h('div', { class: 'selbar editbar' });
     const some = fn => () => { const { area } = editing, a = area.selectionStart, b = area.selectionEnd; if (a === b) return toast('Select some words first: double-tap a word, then drag the handles.'); fn(area, a, b, area.value.slice(a, b)); };
     const drop = (area, a, b) => { area.setRangeText('', a, b, 'start'); moveText(); };
-    const act = (name, label, fn) => h('button', { onclick: () => editing && fn() }, icon(name, 18), label);
+    const act = (name, label, fn) => h('button', { onclick: () => editing && fn() }, label);
     setKids(bar,
       sizer(() => (editing?.it || it0).size, n => { if (!editing) return; editing.it = textSize(pages[i], editing.it, n); moveText(); }),
-      h('button', { 'aria-label': 'Bullets', onclick: () => {
-        if (!editing) return; const { area } = editing, a = area.selectionStart, b = area.selectionEnd, n = bullets(area.value, a, b), grew = n.text.length - (n.to - n.from);
-        area.setRangeText(n.text, n.from, n.to, 'end'); if (a === b) area.setSelectionRange(Math.max(n.from, a + grew), Math.max(n.from, a + grew)); else area.setSelectionRange(n.from, n.from + n.text.length); moveText();
-      } }, '\u2022 Bullets'),
-      act('copy', 'Cut', some((area, a, b, text) => { copyItems([part(text)]); drop(area, a, b); updateBar(); toast('Cut. Press and hold where you want it.'); })),
-      act('copy', 'Copy', some((area, a, b, text) => { copyItems([part(text)]); updateBar(); toast('Copied. Press and hold where you want it.'); })),
+      styleButtons(k => {
+        if (!editing) return; const { area, it } = editing, a = area.selectionStart, b = area.selectionEnd;
+        if (a === b) { const now = editing.next?.[k] ?? (a > 0 && Ink.hasStyle(it, a - 1, a, k)); editing.next = { ...editing.next, [k]: !now }; } // for what is typed next
+        else editing.it = Ink.setStyle(it, a, b, k, !Ink.hasStyle(it, a, b, k));
+        moveText();
+      }, fn => {
+        if (!editing) return; const { area } = editing, a = area.selectionStart, b = area.selectionEnd, n = editLines(editing.it, a, b, fn), grew = n.text.length - (n.to - n.from);
+        area.setRangeText(n.text, n.from, n.to, 'end'); editing.it = n.it; if (a === b) area.setSelectionRange(Math.max(n.from, a + grew), Math.max(n.from, a + grew)); else area.setSelectionRange(n.from, n.from + n.text.length); moveText();
+      }),
+      act('copy', 'Cut', some((area, a, b, text) => { copyItems([part(text)]); drop(area, a, b); updateBar(); setPlacing(true); })),
+      act('copy', 'Copy', some((area, a, b, text) => { copyItems([part(text)]); updateBar(); setPlacing(true); })),
+      act('paste', 'Paste', () => { // words copied in this app go in at the caret
+        const text = clipboard.filter(c => c.t === 't').map(c => c.text).join('\n'), { area } = editing; if (!text) return toast('To paste something from another app here, press and hold in the text and tap Paste.');
+        area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end'); setPlacing(false); moveText(); reveal();
+      }),
       act('text', 'Separate', some((area, a, b, text) => { // into its own box, picked up and ready to drag
-        const p = pages[editing.i], now = { ...editing.it, text: area.value }, words = text.replace(/^[ \n]+|\s+$/g, ''); if (!words.trim()) return;
-        let own = { ...part(words), x: r2(Math.min(p.w - 60, now.x + 20)), y: Ink.lineAt(now, a).top }; own = snug(hanging({ ...own, w: r2(Math.min(own.w, p.w - own.x)), y: onRule(p, own) }));
+        const p = pages[editing.i], now = { ...editing.it, text: area.value }, skip = /^[ \n]*/.exec(text)[0].length, words = text.slice(skip).trimEnd(); if (!words.trim()) return;
+        let own = { ...part(words, a + skip), x: r2(Math.min(p.w - 60, now.x + 20)), y: Ink.lineAt(now, a).top }; own = snug(hanging({ ...own, w: r2(Math.min(own.w, p.w - own.x)), y: onRule(p, own) }));
         drop(area, a, b); commitText([own]); select(i, [p.items.find(x => x.id === own.id)]); toast('Drag it where you want it.');
       })),
       act('text', 'Select all', () => { editing.area.focus({ preventScroll: true }); editing.area.setSelectionRange(0, editing.area.value.length); }),
       h('button', { class: 'done', onclick: () => commitText() }, 'Done'));
+    const [bold, italic] = bar.querySelectorAll('.sq');
+    bar.mark = () => { if (!editing) return; const { area, it, next } = editing, a = area.selectionStart, b = area.selectionEnd; for (const [k, el] of [['b', bold], ['i', italic]]) el.setAttribute('aria-pressed', String(!!(next?.[k] ?? (b > 0 && it.text.length > 0 && Ink.hasStyle(it, a === b ? Math.max(0, a - 1) : a, a === b ? Math.max(1, a) : b, k))))); };
     bar.addEventListener('pointerdown', e => { bar.used = performance.now(); e.preventDefault(); }); bar.addEventListener('click', () => { bar.used = performance.now(); });
     return bar;
   }
@@ -671,10 +698,23 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
   const onKeys = () => { if (editing) { moveText(); reveal(); } };
   window.visualViewport?.addEventListener('resize', onKeys);
+  const onSel = () => editing?.grips[2].mark(); document.addEventListener('selectionchange', onSel);
   function moveText() {
-    if (!editing) return; const { i, it, area } = editing, p = pages[i], z = view.z; if (!p) return;
-    Object.assign(area.style, { left: (it.x + left(p) - view.x) * z + 'px', top: (it.y + tops[i] - view.y) * z + 'px', width: it.w * z + 'px', font: `${it.bold ? 'bold ' : ''}${it.size * z}px/${it.lh || 1.3} ${Ink.FONT}`, textAlign: ['left', 'center', 'right'][it.al || 0], color: it.c, height: 'auto' });
+    if (!editing) return; const { i, area, echo } = editing, p = pages[i], z = view.z; if (!p) return;
+    if (area.value !== editing.it.text) { // keep bold and italic on their words as the text changes
+      const added = area.value.length - editing.it.text.length, end = area.selectionStart; editing.it = Ink.restyle(editing.it, area.value);
+      if (editing.next && added > 0) for (const k in editing.next) editing.it = Ink.setStyle(editing.it, end - added, end, k, editing.next[k]);
+      editing.next = null;
+    }
+    const it = editing.it;
+    Object.assign(area.style, { left: (it.x + left(p) - view.x) * z + 'px', top: (it.y + tops[i] - view.y) * z + 'px', width: it.w * z + 'px', font: `${it.bold ? 'bold ' : ''}${it.size * z}px/${it.lh || 1.3} ${Ink.FONT}`, textAlign: ['left', 'center', 'right'][it.al || 0], color: it.c, caretColor: it.c, tabSize: (it.li || it.size * 1.8) * z + 'px', height: 'auto' });
     area.style.height = area.scrollHeight + 'px';
+    // A plain text field cannot show bold or italic words, so a copy behind it does, letter for letter in the same place.
+    echo.hidden = !it.rs; if (it.rs) {
+      echo.style.cssText = area.style.cssText; area.style.color = 'transparent';
+      if (editing.shown !== it) { editing.shown = it; let at = 0; setKids(echo, Ink.runsIn(it, 0, it.text.length).map(r => h('span', { style: { color: r.c || it.c, fontStyle: r.i ? 'italic' : 'normal', textDecoration: r.u ? 'underline' : 'none', webkitTextStroke: r.b && !it.bold ? '0.06em' : '0' } }, it.text.slice(at, at += r.n)))); }
+    }
+    editing.grips[2].mark();
     const [mg, wg, bar] = editing.grips, L = parseFloat(area.style.left), T = parseFloat(area.style.top), H = area.offsetHeight;
     Object.assign(mg.style, { left: L - 34 + 'px', top: T - 34 + 'px' }); Object.assign(wg.style, { left: L + it.w * z + 8 + 'px', top: Math.max(8, Math.min(vh - 40, T + H / 2 - 14)) + 'px' });
     Object.assign(bar.style, { left: Math.max(6, (vw - bar.offsetWidth) / 2) + 'px', top: keysTop() - 56 + 'px' });
@@ -684,7 +724,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const { fresh, ...old } = orig, { fresh: _, ...now } = hanging({ ...it, text });
     setTimeout(() => closed || editing || place(), 350); // the paper settles once the keyboard has gone
    
-    if (!more.length && text === orig.text && ['x', 'y', 'w', 'size'].every(k => now[k] === old[k])) return repaint(pid);
+    if (!more.length && text === orig.text && ['x', 'y', 'w', 'size', 'bold'].every(k => now[k] === old[k]) && JSON.stringify(now.rs) === JSON.stringify(old.rs)) return repaint(pid);
     apply({ pid, remove: fresh ? [] : [old], add: [...(text ? [Ink.restyle({ ...now, text: it.text }, text)] : []), ...more] });
     if (text) tooLong(pages.findIndex(p => p.id === pid), [{ ...now, text }]);
   }
@@ -725,24 +765,36 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       [7, 12, 24].map(w => h('button', { class: 'size', 'aria-label': `Eraser size ${w}`, 'aria-pressed': prefs.eraserSize === w, onclick: () => { prefs.eraserSize = w; savePrefs(); updateBar(); } }, h('em', { style: { width: w * 0.8 + 4 + 'px', height: w * 0.8 + 4 + 'px' } }))));
     setKids(bar, h('div', { class: 'group' }, tool('pen', 'pen', 'Pen'), tool('pencil', 'pencil', 'Pencil (tilt to shade)'), tool('hl', 'hl', 'Highlighter'), tool('eraser', 'eraser', 'Eraser'), tool('lasso', 'lasso', 'Select'), tool('text', 'text', 'Text'), tool('tape', 'tape', 'Study tape'),
       btn('image', 'Insert image', addImage), btn('file', 'Insert PDF', () => importInto(place.cur + 1)), btn('ruler', 'Ruler', toggleRuler, { 'aria-pressed': !!ruler })),
-      h('div', { class: 'group opts' }, opts.flat()), clipboard.length ? h('button', { class: 'chip', onclick: () => paste(place.cur, clipboard) }, 'Paste') : '');
+      h('div', { class: 'group opts' }, opts.flat()), clipboard.length ? h('button', { class: 'chip again', onclick: () => { commitText(); deselect(); setPlacing(true); } }, 'Paste') : '');
   }
+  // ---------- pasting things copied in this app ----------
+  // After Copy or Cut, the next tap puts it on the page: no iPad clipboard, bubble or menu in between. Works in another note too.
+  const placeBar = h('div', { class: 'placebar', hidden: true }, h('span', {}, 'Tap where you want it'), h('button', { onclick: () => setPlacing(false) }, 'Cancel'));
+  port.append(placeBar);
+  function setPlacing(on) { placing = on && clipboard.length > 0; placeBar.hidden = !placing; }
+  function placeAt(i, x, y) {
+    if (i == null || !clipboard.length) return; setPlacing(false); commitText(); const one = clipboard.length === 1 && clipboard[0].t === 't' && !rich(clipboard[0]) ? clipboard[0] : null;
+    if (one) return insertCopy(one, pages[i].id, x, y);
+    const b = Ink.unionBounds(clipboard), words = clipboard.every(c => c.t === 't'); paste(i, clipboard, 0, words ? [x, y] : [x - b.w / 2, y - b.h / 2]);
+  }
+  const onHide = () => { if (document.hidden) setPlacing(false); }; // back from another app, a tap is just a tap
+  document.addEventListener('visibilitychange', onHide); setPlacing(placing);
   // ---------- pasting from other apps ----------
-  function pasteAt(e) { const pt = local(e), i = pageAt(...pt, true); if (i != null) insert(readClipboard(), pages[i].id, ...toPage(i, ...pt)); }
+  function pasteAt(e) { const pt = local(e), i = pageAt(...pt, true); if (i == null) return; if (placing) return placeAt(i, ...toPage(i, ...pt)); insert(readClipboard(), pages[i].id, ...toPage(i, ...pt)); }
   function pasteMenu(e) {
     const pt = local(e), i = pageAt(...pt, true); if (i == null) return;
     const at = [pages[i].id, ...toPage(i, ...pt)], rows = 1 + (clipboard.length > 0);
     menu({ getBoundingClientRect: () => ({ right: e.clientX + 100, bottom: e.clientY - 42 * rows - (e.pointerType === 'mouse' ? 0 : 44) }) }, [
       ['paste', 'Paste', () => insert(readClipboard(), ...at)],
-      clipboard.length && ['copy', 'Paste what I cut or copied here', () => paste(pages.findIndex(p => p.id === at[0]), clipboard, 0, at.slice(1))]]);
+      clipboard.length && ['copy', 'Paste what I cut or copied here', () => placeAt(pages.findIndex(p => p.id === at[0]), ...at.slice(1))]]);
   }
   async function insert(from, pid, x, y) {
     let got, why; try { got = await from; } catch (e) { why = e.name === 'NotAllowedError' ? 'Your iPad did not share what you copied.' : e.message || e.name; }
     if (closed) return; if (!got) got = await pasteBox(why); // the iPad's own Paste always works in a text box
     if (!got || closed) return;
     if (got.text && clipWords && clipboard.length && sameWords(got.text, clipWords)) { // copied here: keep its size and look
-      const i = pages.findIndex(p => p.id === pid), one = clipboard.length === 1 && !clipboard[0].rs ? clipboard[0] : null; if (i < 0) return;
-      if (!one) return paste(i, clipboard, 0, [x, y]); return insertText(one.text.replace(/^[ \n]+|\s+$/g, ''), pid, x, y, one);
+      const i = pages.findIndex(p => p.id === pid), one = clipboard.length === 1 && !rich(clipboard[0]) ? clipboard[0] : null; if (i < 0) return;
+      if (!one) return paste(i, clipboard, 0, [x, y]); return insertCopy(one, pid, x, y);
     }
     try { await (got.image ? insertImage(got.image, pid, x, y) : insertText(got.text, pid, x, y)); } catch (e) { toast(e.message || 'Could not paste'); }
   }
@@ -766,23 +818,25 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const s = Math.min(1, p.w * 0.6 / im.w, p.h * 0.6 / im.h), w = r2(im.w * s), hh = r2(im.h * s), fit = (v, size, max) => r2(Math.max(0, Math.min(max - size, v)));
     put(pid, { id: uid(), t: 'i', asset: im.asset, x: fit(x - w / 2, w, p.w), y: fit(y - hh / 2, hh, p.h), w, h: hh, l: layer, z: stamp() });
   }
+  function insertCopy(one, pid, x, y) { const skip = /^[ \n]*/.exec(one.text)[0].length, text = one.text.slice(skip).trimEnd(); if (text) return insertText(text, pid, x, y, { ...one, text, ...(one.rs && { rs: Ink.runsIn(one, skip, skip + text.length) }) }); }
   async function insertText(text, pid, x, y, like) {
     const p = pages.find(q => q.id === pid); if (!p) return; const o = like || prefs.text, M = 36, size = like?.size || 10; // text from elsewhere is always size 10
     const lh = ruleFor(p, size); // one line of text to each ruled line
-    const box = (t, bx, by, w) => { const it = { id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, ...(lh && { lh }), c: o.c, bold: o.bold, l: layer, z: stamp() }; return hanging({ ...it, y: Math.max(0, onRule(p, it)) }); }, tall = it => Ink.bounds(it).h;
-    text = text.replace(/\r\n?/g, '\n').replace(/^[ \t]*[\u2022\u25aa\u25cf\u2023\u00b7][ \t]+/gm, '\t\u2022 '); // lists from other apps become lists here
-    x = Math.max(8, Math.min(x, p.w - Math.min(260, p.w - 16) - 8)); y = Math.max(8, y - size * 0.6);
-    let it = snug(box(text, x, y, Math.min(440, p.w - x - 8)));
-    const over = it.y + tall(it) - (p.h - 8);
-    if (over > 0 && over <= 48) it = { ...it, y: onRule(p, { ...it, y: Math.max(0, it.y - over - 12) }) }; // just short of room: start a little higher
-    if (over <= 48) return put(pid, it);
+    const box = (t, bx, by, w, at = 0) => { const it = { id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, ...(like?.rs && { rs: Ink.runsIn(like, at, at + t.length) }), ...(like?.li && { li: like.li, tb: like.tb }), ...(like?.al && { al: like.al }), ...(lh && { lh }), c: o.c, bold: o.bold, l: layer, z: stamp() }; return hanging({ ...it, y: Math.max(0, onRule(p, it)) }); }, tall = it => Ink.bounds(it).h;
+    if (!like) text = text.replace(/\r\n?/g, '\n').replace(/^[ \t]*[\u2022\u25aa\u25cf\u2023\u00b7][ \t]+/gm, '\t\u2022 '); // lists from other apps become lists here
+    const room = like ? Math.min(snug(box(text, 0, 0, Math.min(like.w, p.w - 16))).w, p.w - 16) : Math.min(260, p.w - 16); // a copy keeps its width
+    x = Math.max(8, Math.min(x, p.w - room - 8)); y = Math.max(8, y - size * 0.6);
+    let it = snug(box(text, x, y, like ? room : Math.min(440, p.w - x - 8)));
+    const over = it.y + tall(it) - (p.h - 8), spare = like && tall(it) <= p.h - 40 ? Infinity : 48;
+    if (over > 0 && over <= spare) it = { ...it, y: onRule(p, { ...it, y: Math.max(0, it.y - over - 12) }) }; // just short of room: start a little higher
+    if (over <= spare) return put(pid, it);
     // Too long for the space here: it starts where the finger was and carries on over new pages straight after this one.
-    x = Math.min(x, Math.max(M, p.w - M - 400)); const parts = [], first = t => box(t, x, y, p.w - x - M), full = t => box(t, M, M, p.w - 2 * M);
+    x = Math.min(x, Math.max(M, p.w - M - 400)); const parts = [], first = t => box(t, x, y, p.w - x - M, at), full = t => box(t, M, M, p.w - 2 * M, at); let at = 0;
     while (text) {
       const make = parts.length ? full : first; let lo = 1, hi = Math.min(text.length, 12000);
       while (lo < hi) { const m = Math.ceil((lo + hi) / 2), b = make(text.slice(0, m)); b.y + tall(b) <= p.h - (parts.length ? M : 8) ? lo = m : hi = m - 1; }
       if (lo < text.length) { const cut = Math.max(text.lastIndexOf('\n', lo), text.lastIndexOf(' ', lo)); if (cut > lo * 0.6) lo = cut; }
-      parts.push(make(text.slice(0, lo).trimEnd())); text = text.slice(lo).replace(/^[ \n]+/, '');
+      parts.push(make(text.slice(0, lo).trimEnd())); const gap = /^[ \n]*/.exec(text.slice(lo))[0].length; text = text.slice(lo + gap); at += lo + gap;
     }
     const i = pages.findIndex(q => q.id === pid), blank = p.bg ? { tpl: 'blank' } : { tpl: p.tpl === 'lined' ? 'full' : p.tpl, paper: p.paper };
     const more = parts.slice(1).map(t => Store.newPage({ w: p.w, h: p.h, ...blank, items: [{ ...t, u: stamp() }] }));
@@ -942,7 +996,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   async function close() {
     if (closed) return; if (gesture) cancel(); commitText(); closed = true; stopPlay();
     if (Audio.recording()) await Audio.stop().catch(() => toast('The recording could not be saved'));
-    ro.disconnect(); unpress(); document.querySelector('.menu')?.remove(); document.removeEventListener('paste', onPaste); window.visualViewport?.removeEventListener('resize', onKeys); document.removeEventListener('keydown', onKey); Store.events.removeEventListener('remote-change', onRemote); Store.events.removeEventListener('recording', onRec);
+    ro.disconnect(); unpress(); document.querySelector('.menu')?.remove(); document.removeEventListener('paste', onPaste); document.removeEventListener('visibilitychange', onHide); document.removeEventListener('selectionchange', onSel); window.visualViewport?.removeEventListener('resize', onKeys); document.removeEventListener('keydown', onKey); Store.events.removeEventListener('remote-change', onRemote); Store.events.removeEventListener('recording', onRec);
     mounted.forEach(v => { v.bg.width = v.ink.width = 0; }); live.width = 0;
     if (touched) await Store.del('thumbs', note.id).catch(() => {});
     Sync.setOpenNote(null); onClose();

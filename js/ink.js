@@ -87,6 +87,8 @@ export function layout(it) {
       shift = Math.min(step * (0.5 + list[1].length / 2), it.w * 0.6); from = end = pos + list[0].length; body = para.slice(list[0].length);
       [mark] = split(pos + list[1].length, from - 1); mark.mark = true; mark.x = it.x + shift - Math.max(step * 0.36, mark.w + step * 0.08);
     }
+    const tabs = !list && it.tb && /^\t+/.exec(para); // an indented line
+    if (tabs) { shift = Math.min(step * tabs[0].length, it.w * 0.6); from = end = pos + tabs[0].length; body = para.slice(tabs[0].length); }
     const room = it.w - shift, first = lines.length;
     for (const word of body.split(/(?<=\s)/)) {
       const to = end + word.length;
@@ -99,6 +101,20 @@ export function layout(it) {
   }
   wrapCache.set(it, out = { lines, h: Math.max(it.size, y - it.y) });
   return out;
+}
+// Bold and italic on part of a text box: style runs that always add up to the text's length.
+const same = (a, b) => { const x = ({ n: _, ...o }) => JSON.stringify(Object.entries(o).filter(([, v]) => v).sort()); return x(a) === x(b); };
+function runsOf(it) {
+  const rs = (it.rs?.length ? it.rs : [{ n: it.text.length }]).map(r => ({ ...r })), n = rs.reduce((s, r) => s + r.n, 0); rs.at(-1).n += it.text.length - n; return rs;
+}
+/** The style runs of the characters from a to b. */
+export function runsIn(it, a, b) { let at = 0; return runsOf(it).map(r => { const from = at; at += r.n; return { ...r, n: Math.min(b, at) - Math.max(a, from) }; }).filter(r => r.n > 0); }
+export const hasStyle = (it, a, b, key) => key === 'b' && it.bold || runsIn(it, a, b).every(r => r[key]);
+export function setStyle(it, a, b, key, on) {
+  const { rs: _, ...o } = it, all = key === 'b' && it.bold; if (all) o.bold = false;
+  const set = (rs, v) => rs.map(({ [key]: _, ...r }) => v ? { ...r, [key]: 1 } : r), keep = rs => all ? set(rs, 1) : rs, out = [];
+  for (const r of [...keep(runsIn(it, 0, a)), ...set(runsIn(it, a, b), on), ...keep(runsIn(it, b, it.text.length))]) { if (out.length && same(out.at(-1), r)) out.at(-1).n += r.n; else out.push(r); }
+  return out.length > 1 || out.length && !same(out[0], {}) ? { ...o, rs: out } : o;
 }
 /** The place in a text box's words nearest to a point on the page. */
 export function charAt(it, x, y) {
