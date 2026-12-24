@@ -82,14 +82,16 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const left = p => -p.w / 2;
   /** On lined paper, the top of a text box that puts its first line just above a ruled line. */
   const ruled = p => !p.bg && (p.tpl === 'lined' || p.tpl === 'full');
-  const onRule = (p, it) => { if (!ruled(p) || !it.lh) return it.y; const top = p.tpl === 'lined' ? 72 : 24, base = it.size * 0.92 + 3, k = Math.max(0, Math.round((it.y + base - top) / 24)); return r2(top + k * 24 - base); };
+  const onLines = (p, it) => { const n = (it.lh || 0) * it.size / 24; return ruled(p) && n > 0.9 && Math.abs(n - Math.round(n)) < 0.02; };
+  const onRule = (p, it) => { if (!onLines(p, it)) return it.y; const top = p.tpl === 'lined' ? 72 : 24, base = it.size * 0.92 + 3, k = Math.max(0, Math.round((it.y + base - top) / 24)); return r2(top + k * 24 - base); };
   const fitZoom = () => Math.min(2.5, (vw - 24) / docW);
   function clamp() {
     view.z = Math.max(Math.min(0.3, fitZoom()), Math.min(8, view.z));
     const halfW = docW / 2 + GAP, w = vw / view.z, hh = vh / view.z;
     view.x = w >= docW ? -w / 2 : Math.max(-halfW, Math.min(halfW - w, view.x));
     const under = editing ? (vh - keysTop() + 80) / view.z : 0; // room to lift the last lines above the keyboard
-    view.y = docH + under <= hh ? 0 : Math.max(0, Math.min(docH + under - hh, view.y));
+    const over = editing ? 70 / view.z : 0; // and to bring the first lines out from under the bar
+    view.y = docH + under <= hh ? Math.max(-over, Math.min(0, view.y)) : Math.max(-over, Math.min(docH + under - hh, view.y));
   }
   const addBtn = h('div', { class: 'addpage' }, h('button', { onclick: () => insertPage(pages.length) }, icon('plus', 18), 'Add page'), h('button', { onclick: () => newSection(pages.length) }, icon('note', 18), 'New section'));
   stage.append(addBtn);
@@ -478,13 +480,12 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   }
 
   // ---------- selection ----------
-  const selbar = h('div', { class: 'selbar', hidden: true }); port.append(selbar);
+  const selbar = h('div', { class: 'selbar', hidden: true }); let spacingOpen = false; port.append(selbar);
   function select(i, items) {
     if (!items.length) return; const p = pages[i];
     sel = { i, pid: p.id, items, ids: new Set(items.map(x => x.id)), box: Ink.unionBounds(items), f: { x: 0, y: 0, s: 1 } };
     repaint(p.id); drawOverlay();
-    const act = (name, label, fn) => h('button', { onclick: fn }, icon(name, 18), label);
-    const words = items.some(x => x.t === 't'), one = items.length === 1 && items[0].t === 't' ? items[0] : null;
+    const words = items.some(x => x.t === 't'), act = (name, label, fn) => h('button', { onclick: fn }, words ? '' : icon(name, 18), label), one = items.length === 1 && items[0].t === 't' ? items[0] : null;
     setKids(selbar,
       one ? act('text', 'Edit', () => { const s = sel; deselect(); editText(s.i, s.items[0]); }) : '',
       words ? sizer(() => sel.items.find(x => x.t === 't').size, n => { replace(sel.items.map(x => x.t === 't' ? textSize(pages[sel.i], x, n) : x)); tooLong(sel.i, sel.items); }) : '',
@@ -496,6 +497,11 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
       !one && act('copy', 'Duplicate', () => { const items = sel.items; const i2 = sel.i; deselect(); paste(i2, items, 14); }),
       note.layers.length > 1 && act('layers', 'Layer', e => menu(e.currentTarget, note.layers.map(l => ['layers', l.name, () => replace(sel.items.map(x => ({ ...x, l: l.id })))]))),
       act('trash', 'Delete', removeSelection));
+    const showSpacing = () => {
+      spacingOpen = true; const p = pages[sel.i], change = fn => { replace(sel.items.map(x => x.t === 't' ? fn(x) : x)); tooLong(sel.i, sel.items); };
+      setKids(selbar, spacingRow({ p, it: sel.items.find(x => x.t === 't') }, v => change(x => spaced(p, x, v)), () => change(paragraphs), () => { spacingOpen = false; select(sel.i, sel.items); })); placeSelbar();
+    };
+    if (words) { selbar.children[one ? 8 : 7].after(h('button', { onclick: showSpacing }, 'Spacing')); if (spacingOpen) showSpacing(); }
     selbar.hidden = false; placeSelbar();
   }
   /** Smaller and larger buttons with the size between them. */
@@ -508,12 +514,33 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const ruleFor = (p, size) => ruled(p) ? 24 * Math.ceil(size * 1.15 / 24) / size : undefined;
   function textSize(p, it, size) {
     if (rich(it)) return { ...it, size }; // text with sizes of its own keeps its spacing
-    const { lh: _, li: __, ...o } = it, lh = ruleFor(p, size), n = { ...o, size, ...(lh && { lh }) }; return hanging({ ...n, y: Math.max(0, onRule(p, n)) });
+    const { lh: was, li: __, ...o } = it, lh = onLines(p, it) ? ruleFor(p, size) : was, n = { ...o, size, ...(lh && { lh }) }; return hanging({ ...n, y: Math.max(0, onRule(p, n)) });
+  }
+  // Line spacing: a multiple of the text size, or one line of text to each ruled line. The last choice is used for the next paste.
+  const SPACING = [['1.1', 'Tight'], ['1.3', 'Normal'], ['1.6', 'Wide'], ['2', 'Double'], ['lines', 'On the lines']];
+  const lineHeight = (p, size, v) => v === 'lines' ? ruleFor(p, size) : v && v !== '1.3' ? +v : undefined;
+  const spacingOf = (p, it) => onLines(p, it) ? 'lines' : String(it.lh || 1.3);
+  function spaced(p, it, v) { const { lh: _, ...o } = it, lh = lineHeight(p, it.size, v), n = { ...o, ...(lh && { lh }) }; return { ...n, y: Math.max(0, onRule(p, n)) }; }
+  /** Put an empty line between paragraphs, or take the empty lines out when they are already there. */
+  function paragraphs(it) {
+    const lines = it.text.split('\n'), item = l => /^\t/.test(l), wants = k => k > 0 && lines[k].trim() && lines[k - 1].trim() && !(item(lines[k]) && item(lines[k - 1])), add = lines.some((_, k) => wants(k));
+    let out = it, at = it.text.length;
+    for (let k = lines.length - 1; k > 0; k--) {
+      at -= lines[k].length; const t = out.text;
+      if (add ? wants(k) : !lines[k].trim()) out = Ink.restyle(out, add ? t.slice(0, at) + '\n' + t.slice(at) : t.slice(0, at - 1) + t.slice(at + lines[k].length));
+      at--;
+    }
+    return out;
+  }
+  function spacingRow(cur, set, gap, back) {
+    return [h('button', { class: 'sq', 'aria-label': 'Back', onclick: back }, '\u2039'),
+      SPACING.filter(([v]) => v !== 'lines' || ruled(cur.p)).map(([v, label]) => h('button', { 'aria-pressed': String(spacingOf(cur.p, cur.it) === v), onclick: () => { prefs.spacing = v; savePrefs(); set(v); } }, label)),
+      h('button', { onclick: gap }, 'Paragraph gap')];
   }
   const tooLong = (i, items) => { if (items.some(x => x.t === 't' && Ink.bounds(x).y + Ink.bounds(x).h > pages[i].h + 4)) toast('Some of this text runs past the bottom of the page. Tap Edit, select that part and tap Cut, then tap where it should go.'); };
   function removeSelection() { if (!sel) return; const s = sel; deselect(); apply({ pid: s.pid, remove: s.items, add: [] }); }
   function replace(next) { const s = sel; sel = null; apply({ pid: s.pid, remove: s.items, add: next }); select(s.i, next.map(n => pages[s.i].items.find(x => x.id === n.id))); }
-  function deselect() { if (!sel) return; const pid = sel.pid; sel = null; selbar.hidden = true; repaint(pid); drawOverlay(); }
+  function deselect() { if (!sel) return; const pid = sel.pid; sel = null; spacingOpen = false; selbar.hidden = true; repaint(pid); drawOverlay(); }
   const selBox = () => { if (sel.wide) return Ink.bounds({ ...sel.items[0], w: sel.wide }); const { box: b, f } = sel; return { x: b.x * f.s + f.x, y: b.y * f.s + f.y, w: b.w * f.s, h: b.h * f.s }; };
   function placeSelbar() {
     if (!sel) return; const b = selBox(), p = pages[sel.i]; const x = (b.x + left(p) - view.x) * view.z, y = (b.y + tops[sel.i] - view.y) * view.z;
@@ -543,7 +570,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const nearest = y => { let best = 0, d = Infinity; pages.forEach((p, k) => { const e = Math.max(tops[k] - y, y - tops[k] - p.h, 0); if (e < d) { d = e; best = k; } }); return best; };
   /** Shift things together so that none of them ends up out of sight past the edge of the page. */
   function inside(p, items) {
-    const b = Ink.unionBounds(items), side = items.every(x => x.t === 't') ? Math.min(60, b.w) : b.w; // a wide text box may hang over the side
+    const b = Ink.unionBounds(items), side = Math.min(b.w, Math.max(...items.map(x => { const q = Ink.bounds(x); return q.x + (x.t === 't' ? Math.min(q.w, snug(x).w) : q.w) - b.x; }))); // only the empty part of a text box may hang over the side
     const x = Math.max(Math.min(0, side - b.w), Math.min(Math.max(0, p.w - side), b.x)), y = Math.max(0, Math.min(p.h - b.h, b.y));
     return x === b.x && y === b.y ? items : items.map(i => Ink.transform(i, { x: x - b.x, y: y - b.y, s: 1 }));
   }
@@ -650,6 +677,8 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     }, { passive: false });
     port.append(echo, area, ...grips.slice(0, 3)); repaint(editing.pid); moveText(); area.focus({ preventScroll: true });
     const n = at ? Ink.charAt(it, ...at) : it.text.length; area.setSelectionRange(n, n); reveal();
+    const under = seenTop() + 70 - parseFloat(area.style.top); // show the first line below the bar when the whole box fits
+    if (under > 0 && parseFloat(area.style.top) + area.offsetHeight + under < keysTop() - 80) { view.y -= under / view.z; place(); }
   }
   /** The words selected in the open text box, as a text box of their own. */
   function part(text, a = editing.area.selectionStart) { const { fresh: _, rs, ...it } = editing.it; return { ...it, id: uid(), text, z: stamp(), ...(rs && { rs: Ink.runsIn(editing.it, a, a + text.length) }) }; }
@@ -658,7 +687,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     const some = fn => () => { const { area } = editing, a = area.selectionStart, b = area.selectionEnd; if (a === b) return toast('Select some words first: double-tap a word, then drag the handles.'); fn(area, a, b, area.value.slice(a, b)); };
     const drop = (area, a, b) => { area.setRangeText('', a, b, 'start'); moveText(); };
     const act = (name, label, fn) => h('button', { onclick: () => editing && fn() }, label);
-    setKids(bar,
+    const main = [
       sizer(() => (editing?.it || it0).size, n => { if (!editing) return; editing.it = textSize(pages[i], editing.it, n); moveText(); }),
       styleButtons(k => {
         if (!editing) return; const { area, it } = editing, a = area.selectionStart, b = area.selectionEnd;
@@ -669,6 +698,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
         if (!editing) return; const { area } = editing, a = area.selectionStart, b = area.selectionEnd, n = editLines(editing.it, a, b, fn), grew = n.text.length - (n.to - n.from);
         area.setRangeText(n.text, n.from, n.to, 'end'); editing.it = n.it; if (a === b) area.setSelectionRange(Math.max(n.from, a + grew), Math.max(n.from, a + grew)); else area.setSelectionRange(n.from, n.from + n.text.length); moveText();
       }),
+      h('button', { onclick: () => showSpacing() }, 'Spacing'),
       act('copy', 'Cut', some((area, a, b, text) => { copyItems([part(text)]); drop(area, a, b); updateBar(); setPlacing(true); })),
       act('copy', 'Copy', some((area, a, b, text) => { copyItems([part(text)]); updateBar(); setPlacing(true); })),
       act('paste', 'Paste', () => { // words copied in this app go in at the caret
@@ -681,7 +711,14 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
         drop(area, a, b); commitText([own]); select(i, [p.items.find(x => x.id === own.id)]); toast('Drag it where you want it.');
       })),
       act('text', 'Select all', () => { editing.area.focus({ preventScroll: true }); editing.area.setSelectionRange(0, editing.area.value.length); }),
-      h('button', { class: 'done', onclick: () => commitText() }, 'Done'));
+      h('button', { class: 'done', onclick: () => commitText() }, 'Done')];
+    const showMain = () => { setKids(bar, main); moveText(); }, showSpacing = () => {
+      if (!editing) return; const p = pages[i];
+      setKids(bar, spacingRow({ p, it: editing.it }, v => { if (!editing) return; editing.it = spaced(p, editing.it, v); showSpacing(); reveal(); }, () => {
+        if (!editing) return; const { area } = editing, a = area.selectionStart, n = paragraphs(editing.it), c = Math.min(a, n.text.length); area.setRangeText(n.text, 0, area.value.length, 'end'); editing.it = n; area.setSelectionRange(c, c); showSpacing(); reveal();
+      }, showMain), h('button', { class: 'done', onclick: () => commitText() }, 'Done')); moveText();
+    };
+    setKids(bar, main);
     const [bold, italic] = bar.querySelectorAll('.sq');
     bar.mark = () => { if (!editing) return; const { area, it, next } = editing, a = area.selectionStart, b = area.selectionEnd; for (const [k, el] of [['b', bold], ['i', italic]]) el.setAttribute('aria-pressed', String(!!(next?.[k] ?? (b > 0 && it.text.length > 0 && Ink.hasStyle(it, a === b ? Math.max(0, a - 1) : a, a === b ? Math.max(1, a) : b, k))))); };
     bar.addEventListener('pointerdown', e => { bar.used = performance.now(); e.preventDefault(); }); bar.addEventListener('click', () => { bar.used = performance.now(); });
@@ -691,9 +728,11 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   const snug = it => ({ ...it, w: r2(Math.min(it.w, Math.max(60, Math.max(...Ink.layout(it).lines.flatMap(l => l.segs.map(s => s.x + s.w - it.x))) + 12))) });
   /** Where the on-screen keyboard starts, measured down the note. */
   const keysTop = () => { const v = window.visualViewport; return v ? Math.min(vh, v.offsetTop + v.height - port.getBoundingClientRect().top) : vh; };
+  /** The top of the visible part of the note: the iPad can slide the page up under the keyboard. */
+  const seenTop = () => { const v = window.visualViewport; return v ? Math.max(0, v.offsetTop - port.getBoundingClientRect().top) : 0; };
   /** Scroll so the caret stays clear of the keyboard and the bar above it. */
   function reveal() {
-    if (!editing) return; const { i, it, area } = editing, l = Ink.lineAt({ ...it, text: area.value }, area.selectionEnd), y = v => (v + tops[i] - view.y) * view.z, low = y(l.end) - (keysTop() - 70), high = 12 - y(l.top);
+    if (!editing) return; const { i, it, area } = editing, l = Ink.lineAt({ ...it, text: area.value }, area.selectionEnd), y = v => (v + tops[i] - view.y) * view.z, low = y(l.end) - (keysTop() - 80), high = seenTop() + 70 - y(l.top);
     if (low > 0) view.y += low / view.z; else if (high > 0) view.y -= high / view.z; else return; place();
   }
   const onKeys = () => { if (editing) { moveText(); reveal(); } };
@@ -716,15 +755,15 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
     }
     editing.grips[2].mark();
     const [mg, wg, bar] = editing.grips, L = parseFloat(area.style.left), T = parseFloat(area.style.top), H = area.offsetHeight;
-    Object.assign(mg.style, { left: L - 34 + 'px', top: T - 34 + 'px' }); Object.assign(wg.style, { left: L + it.w * z + 8 + 'px', top: Math.max(8, Math.min(vh - 40, T + H / 2 - 14)) + 'px' });
-    Object.assign(bar.style, { left: Math.max(6, (vw - bar.offsetWidth) / 2) + 'px', top: keysTop() - 56 + 'px' });
+    Object.assign(mg.style, { left: L - 34 + 'px', top: T - 34 + 'px' }); Object.assign(wg.style, { left: Math.min(vw - 34, L + it.w * z + 8) + 'px', top: Math.max(8, Math.min(vh - 40, T + H / 2 - 14)) + 'px' });
+    Object.assign(bar.style, { left: Math.max(6, (vw - bar.offsetWidth) / 2) + 'px', top: seenTop() + 8 + 'px' }); placeBar.style.top = seenTop() + 66 + 'px';
   }
   function commitText(more = []) {
     if (!editing) return; const { pid, it, orig, area, grips } = editing; editing = null; const text = area.value.replace(/\s+$/, ''); area.remove(); grips.forEach(g => g.remove());
     const { fresh, ...old } = orig, { fresh: _, ...now } = hanging({ ...it, text });
     setTimeout(() => closed || editing || place(), 350); // the paper settles once the keyboard has gone
    
-    if (!more.length && text === orig.text && ['x', 'y', 'w', 'size', 'bold'].every(k => now[k] === old[k]) && JSON.stringify(now.rs) === JSON.stringify(old.rs)) return repaint(pid);
+    if (!more.length && text === orig.text && ['x', 'y', 'w', 'size', 'bold', 'lh'].every(k => now[k] === old[k]) && JSON.stringify(now.rs) === JSON.stringify(old.rs)) return repaint(pid);
     apply({ pid, remove: fresh ? [] : [old], add: [...(text ? [Ink.restyle({ ...now, text: it.text }, text)] : []), ...more] });
     if (text) tooLong(pages.findIndex(p => p.id === pid), [{ ...now, text }]);
   }
@@ -771,7 +810,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   // After Copy or Cut, the next tap puts it on the page: no iPad clipboard, bubble or menu in between. Works in another note too.
   const placeBar = h('div', { class: 'placebar', hidden: true }, h('span', {}, 'Tap where you want it'), h('button', { onclick: () => setPlacing(false) }, 'Cancel'));
   port.append(placeBar);
-  function setPlacing(on) { placing = on && clipboard.length > 0; placeBar.hidden = !placing; }
+  function setPlacing(on) { placing = on && clipboard.length > 0; placeBar.hidden = !placing; if (!editing) placeBar.style.top = ''; }
   function placeAt(i, x, y) {
     if (i == null || !clipboard.length) return; setPlacing(false); commitText(); const one = clipboard.length === 1 && clipboard[0].t === 't' && !rich(clipboard[0]) ? clipboard[0] : null;
     if (one) return insertCopy(one, pages[i].id, x, y);
@@ -821,7 +860,7 @@ export async function openEditor(root, note, { pageId, spot, onClose, exportNote
   function insertCopy(one, pid, x, y) { const skip = /^[ \n]*/.exec(one.text)[0].length, text = one.text.slice(skip).trimEnd(); if (text) return insertText(text, pid, x, y, { ...one, text, ...(one.rs && { rs: Ink.runsIn(one, skip, skip + text.length) }) }); }
   async function insertText(text, pid, x, y, like) {
     const p = pages.find(q => q.id === pid); if (!p) return; const o = like || prefs.text, M = 36, size = like?.size || 10; // text from elsewhere is always size 10
-    const lh = ruleFor(p, size); // one line of text to each ruled line
+    const lh = like ? like.lh : lineHeight(p, size, prefs.spacing); // normal spacing unless another was chosen
     const box = (t, bx, by, w, at = 0) => { const it = { id: uid(), t: 't', x: r2(bx), y: r2(by), w: r2(w), text: t, size, ...(like?.rs && { rs: Ink.runsIn(like, at, at + t.length) }), ...(like?.li && { li: like.li, tb: like.tb }), ...(like?.al && { al: like.al }), ...(lh && { lh }), c: o.c, bold: o.bold, l: layer, z: stamp() }; return hanging({ ...it, y: Math.max(0, onRule(p, it)) }); }, tall = it => Ink.bounds(it).h;
     if (!like) text = text.replace(/\r\n?/g, '\n').replace(/^[ \t]*[\u2022\u25aa\u25cf\u2023\u00b7][ \t]+/gm, '\t\u2022 '); // lists from other apps become lists here
     const room = like ? Math.min(snug(box(text, 0, 0, Math.min(like.w, p.w - 16))).w, p.w - 16) : Math.min(260, p.w - 16); // a copy keeps its width

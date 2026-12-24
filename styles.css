@@ -67,3 +67,4 @@ dialog{border:0;border-radius:16px;background:var(--bg);color:var(--text);paddin
 @supports(-webkit-touch-callout:none){.echo{padding:0 3px;box-sizing:border-box}}
 .chip.again{position:sticky;right:0;margin-left:auto;flex:none;background:var(--accent);color:#fff;border-color:transparent;z-index:1}
 .editbar>button{padding:0 10px}.editbar .done{position:sticky;right:0;background:var(--card)}
+.selbar>button[aria-pressed=true]{background:var(--soft);color:var(--accent)}.selbar>button{padding:0 10px}
